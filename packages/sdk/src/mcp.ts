@@ -1,0 +1,154 @@
+import {
+  ProposeActionInputSchema,
+  verifyReceiptChain,
+  verifyReceiptRecord,
+} from "@archwayai/action-ledger-core";
+import type { ActionLedgerClient } from "./client.ts";
+
+/**
+ * Stateless MCP JSON-RPC 2.0 handler for Archway Action Ledger (supports 2024-11-05 & 2025-06-18+).
+ *
+ * Exposes strictly agent-safe tools:
+ * - `action_ledger_propose`
+ * - `action_ledger_status`
+ * - `action_ledger_complete`
+ * - `action_ledger_receipts`
+ *
+ * Hard invariant: agents NEVER receive an approve/decide tool over MCP.
+ */
+
+export const MCP_TOOLS = [
+  {
+    name: "action_ledger_propose",
+    description:
+      "Propose a governed action to Archway Action Ledger. Returns an execution warrant if policy auto-allows, or an approvalUrl if a human must approve in Slack/Cockpit.",
+    inputSchema: {
+      type: "object",
+      required: ["action", "target", "input"],
+      properties: {
+        action: { type: "string", description: "Dot-namespaced action (e.g. gorgias.note.add)" },
+        target: { type: "string", description: "Target entity ref (e.g. ticket:42)" },
+        input: { type: "object", description: "Action arguments (canonically hashed)" },
+        subject: { type: "string", description: "Optional customer/subject ID (hashed PII-free)" },
+        risk: { type: "string", enum: ["low", "standard", "high", "critical"] },
+        requireApproval: { type: "boolean" },
+        amountCents: { type: "integer" },
+        currency: { type: "string" },
+        summary: { type: "string" },
+        runId: { type: "string" },
+        expiresInSeconds: { type: "integer" },
+      },
+    },
+  },
+  {
+    name: "action_ledger_status",
+    description: "Check an action's approval status, warrant (once approved), and receipts.",
+    inputSchema: {
+      type: "object",
+      required: ["actionId"],
+      properties: { actionId: { type: "string" } },
+    },
+  },
+  {
+    name: "action_ledger_complete",
+    description: "Consume a single-use execution warrant and seal the outcome receipt.",
+    inputSchema: {
+      type: "object",
+      required: ["actionId", "warrant", "outcome"],
+      properties: {
+        actionId: { type: "string" },
+        warrant: { type: "string" },
+        outcome: { type: "string", enum: ["succeeded", "failed", "unknown"] },
+        providerRef: { type: "string" },
+        errorCode: { type: "string" },
+        summary: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "action_ledger_receipts",
+    description: "Fetch and cryptographically verify the organization's hash-chained receipt log.",
+    inputSchema: {
+      type: "object",
+      properties: { actionId: { type: "string" } },
+    },
+  },
+] as const;
+
+export interface JsonRpcRequest {
+  readonly jsonrpc: "2.0";
+  readonly id?: string | number | null;
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+}
+
+export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcRequest) {
+  const id = req.id ?? null;
+  if (req.method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: (req.params?.["protocolVersion"] as string) ?? "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "archway-action-ledger", version: "0.1.0" },
+      },
+    };
+  }
+  if (req.method === "tools/list") {
+    return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+  }
+  if (req.method === "tools/call") {
+    const name = String(req.params?.["name"] ?? "");
+    const args = (req.params?.["arguments"] ?? {}) as Record<string, unknown>;
+    try {
+      let data: unknown;
+      if (name === "action_ledger_propose") {
+        const parsed = ProposeActionInputSchema.parse(args);
+        data = await ledger.propose(parsed);
+      } else if (name === "action_ledger_status") {
+        data = await ledger.getAction(String(args["actionId"] ?? ""));
+      } else if (name === "action_ledger_complete") {
+        data = await ledger.complete(String(args["actionId"] ?? ""), {
+          warrant: String(args["warrant"] ?? ""),
+          outcome: String(args["outcome"] ?? "unknown") as "succeeded" | "failed" | "unknown",
+          ...(args["providerRef"] ? { providerRef: String(args["providerRef"]) } : {}),
+          ...(args["errorCode"] ? { errorCode: String(args["errorCode"]) } : {}),
+          ...(args["summary"] ? { summary: String(args["summary"]) } : {}),
+        });
+      } else if (name === "action_ledger_receipts") {
+        const actionId = args["actionId"] ? String(args["actionId"]) : undefined;
+        const res = await ledger.listReceipts(actionId);
+        const offlineVerified = actionId
+          ? res.receipts.every((r) => verifyReceiptRecord(r).ok)
+          : verifyReceiptChain(res.receipts).ok;
+        data = { ...res, offlineVerified };
+      } else {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: `Unknown tool: ${name}` },
+        };
+      }
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        },
+      };
+    }
+  }
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32601, message: `Unsupported MCP method: ${req.method}` },
+  };
+}

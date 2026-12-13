@@ -1,0 +1,183 @@
+import type { DeclineReasonCode } from "@archwayai/ui/decision";
+
+export const ACTION_LEDGER_URL =
+  process.env["NEXT_PUBLIC_ACTION_LEDGER_URL"] ?? "http://localhost:4100";
+
+export interface MeResponse {
+  user: { userId: string; email: string; name: string };
+  orgs: Array<{ id: string; slug: string; name: string; role: string }>;
+}
+
+export interface CockpitAction {
+  id: string;
+  orgId: string;
+  action: string;
+  target: string;
+  input: Record<string, unknown>;
+  payloadSha256: string;
+  subjectRef: string | null;
+  risk: "low" | "standard" | "high" | "critical";
+  amountCents: number | null;
+  currency: string | null;
+  summary: string | null;
+  agentId: string;
+  agentName: string | null;
+  status: string;
+  policyReason: string;
+  expiresAt: string;
+  createdAt: string;
+  approvalUrl: string;
+}
+
+export interface CockpitReceipt {
+  id: string;
+  orgId: string;
+  seq: number;
+  verb: string;
+  actionId: string | null;
+  actorType: string;
+  actorId: string;
+  payloadSha256: string | null;
+  subjectRef: string | null;
+  bodyDigest: string;
+  body: Record<string, unknown>;
+  createdAt: string;
+  prevHash: string;
+  hash: string;
+}
+
+export interface ControlsResponse {
+  policy: {
+    version: number;
+    rules: Array<{
+      action: string;
+      mode: "auto" | "require_approval" | "deny";
+      maxAmountCents?: number;
+      dailyCapCents?: number;
+      description?: string;
+    }>;
+  };
+  activeSwitches: Array<{
+    id: string;
+    scope: "org" | "agent" | "action";
+    target: string | null;
+    reason: string;
+  }>;
+  apiKeys: Array<{
+    id: string;
+    name: string;
+    agentId: string;
+    prefix: string;
+    revokedAt: string | null;
+    createdAt: string;
+  }>;
+}
+
+export interface BriefResponse {
+  counts: Record<string, number>;
+  notableDecisions: Array<{
+    id: string;
+    actionId: string;
+    verdict: string;
+    channel: string;
+    declineReason: string | null;
+    action: string;
+    target: string;
+    actorLabel: string;
+    createdAt: string;
+  }>;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body) headers["content-type"] = "application/json";
+  if (init?.headers) Object.assign(headers, init.headers);
+  const res = await fetch(`${ACTION_LEDGER_URL}${path}`, {
+    ...init,
+    credentials: "include",
+    headers,
+  });
+  const data = (await res.json()) as T & { message?: string };
+  if (!res.ok) throw new Error(data?.message ?? `HTTP ${res.status}`);
+  return data;
+}
+
+export const cockpitApi = {
+  me: () => apiFetch<MeResponse>("/v1/me"),
+  signIn: (email: string, password: string) =>
+    apiFetch<{ user: { id: string } }>("/api/auth/sign-in/email", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  signOut: () =>
+    apiFetch<{ success?: boolean }>("/api/auth/sign-out", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  listActions: (orgId: string) =>
+    apiFetch<{ actions: CockpitAction[] }>(`/v1/orgs/${encodeURIComponent(orgId)}/actions`),
+  decide: (
+    orgId: string,
+    actionId: string,
+    payload: {
+      verdict: "approve" | "decline";
+      payloadSha256: string;
+      declineReason?: DeclineReasonCode;
+      note?: string;
+    },
+  ) =>
+    apiFetch<{ action: CockpitAction }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}/decide`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  reconcile: (
+    orgId: string,
+    actionId: string,
+    payload: {
+      resolution: "confirmed_succeeded" | "confirmed_failed" | "compensated";
+      providerRef?: string;
+      note: string;
+    },
+  ) =>
+    apiFetch<{ action: CockpitAction }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}/reconcile`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  listReceipts: (orgId: string) =>
+    apiFetch<{
+      receipts: CockpitReceipt[];
+      verification: { ok: boolean; count: number; headSeq: number; headHash: string };
+    }>(`/v1/orgs/${encodeURIComponent(orgId)}/receipts`),
+  getControls: (orgId: string) =>
+    apiFetch<ControlsResponse>(`/v1/orgs/${encodeURIComponent(orgId)}/controls`),
+  updatePolicy: (orgId: string, rules: ControlsResponse["policy"]["rules"]) =>
+    apiFetch<{ policy: ControlsResponse["policy"] }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/policy`,
+      { method: "PUT", body: JSON.stringify({ rules }) },
+    ),
+  engageSwitch: (
+    orgId: string,
+    payload: { scope: "org" | "agent" | "action"; target?: string; reason: string },
+  ) =>
+    apiFetch<{ id: string }>(`/v1/orgs/${encodeURIComponent(orgId)}/kill-switches`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  releaseSwitch: (orgId: string, switchId: string) =>
+    apiFetch<{ id: string }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/kill-switches/${encodeURIComponent(switchId)}`,
+      { method: "DELETE" },
+    ),
+  createApiKey: (orgId: string, payload: { name: string; agentId: string; env: "live" | "dev" }) =>
+    apiFetch<{ id: string; rawKey: string; prefix: string; agentId: string }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/api-keys`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  revokeApiKey: (orgId: string, keyId: string) =>
+    apiFetch<{ id: string }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { method: "DELETE" },
+    ),
+  getBrief: (orgId: string) =>
+    apiFetch<BriefResponse>(`/v1/orgs/${encodeURIComponent(orgId)}/brief`),
+};

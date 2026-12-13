@@ -1,0 +1,41 @@
+# Archway Action Ledger — Slack Model D App Manifest
+#
+# Paste at https://api.slack.com/apps -> "Create New App" -> "From an app manifest"
+# Replace `https://YOUR_ACTION_LEDGER_ORIGIN` with your deployed `@archwayai/action-ledger-server` HTTPS origin.
+#
+# 60-Second Setup after installing the app into your workspace:
+#   1. Copy "Bot User OAuth Token" (`xoxb-...`) -> SLACK_BOT_TOKEN
+#   2. Copy "Signing Secret" (Basic Information) -> SLACK_SIGNING_SECRET
+#   3. Invite `@Archway Action Ledger` into your approvals channel (e.g. `#agent-approvals`)
+#   4. Set `al_orgs.slack_channel_id`, `al_orgs.slack_team_id`, and each eligible human
+#      approver's `al_members.slack_user_id` (channel membership alone NEVER grants approval rights).
+#
+# Security Model D guarantees:
+#   - Raw-body HMAC-SHA256 verification with strict 300-second replay window
+#   - Workspace (`team.id`), channel, and original message timestamp binding
+#   - Server-side `al_members.slack_user_id` allowlist (`owner`/`admin`/`approver` roles only)
+#   - Buttons carry only `{ orgId, actionId, payloadSha256 }` (digest-bound, zero bait-and-switch)
+#   - Escaped `mrkdwn` cards frozen via `chat.update` as soon as a verdict commits
+
+display_information:
+  name: Archway Action Ledger
+  description: Human-in-the-loop approvals and verifiable receipts for AI agents
+  background_color: "#18181b"
+
+features:
+  bot_user:
+    display_name: Archway Action Ledger
+    always_online: false
+
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: https://YOUR_ACTION_LEDGER_ORIGIN/v1/webhooks/slack
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

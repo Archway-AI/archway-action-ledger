@@ -1,0 +1,13 @@
+{
+  "name": "@archwayai/example-gorgias-cx",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "start": "node index.ts"
+  },
+  "dependencies": {
+    "@archwayai/action-ledger": "workspace:*"
+  }
+}

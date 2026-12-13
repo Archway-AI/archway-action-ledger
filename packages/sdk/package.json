@@ -1,0 +1,70 @@
+{
+  "name": "@archwayai/action-ledger",
+  "version": "0.1.0",
+  "description": "5-line hook-in SDK (`ledger.govern`), Vercel AI SDK / eve `governedTool`, stateless MCP server, and `action-ledger` CLI for Archway Action Ledger.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Archway-AI/archway-action-ledger.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-action-ledger/issues"
+  },
+  "keywords": [
+    "action-ledger",
+    "ai-agents",
+    "vercel-ai-sdk",
+    "mcp",
+    "governance",
+    "approvals",
+    "receipts",
+    "archway"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "bin": {
+    "action-ledger": "./dist/cli.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./ai-sdk": {
+      "types": "./dist/ai-sdk.d.mts",
+      "import": "./dist/ai-sdk.mjs"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.mts",
+      "import": "./dist/mcp.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@archwayai/action-ledger-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@archwayai/action-ledger-server": "workspace:*",
+    "@types/node": "24.19.2",
+    "tsdown": "0.23.1",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

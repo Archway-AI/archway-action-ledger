@@ -1,0 +1,58 @@
+{
+  "name": "@archwayai/action-ledger-core",
+  "version": "0.1.0",
+  "description": "Pure TypeScript core for Archway Action Ledger: RFC 8785 canonical digests, policy floors, signed single-use warrants, and offline-verifiable hash-chained receipts.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Archway-AI/archway-action-ledger.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-action-ledger/issues"
+  },
+  "keywords": [
+    "action-ledger",
+    "ai-agents",
+    "governance",
+    "approvals",
+    "receipts",
+    "audit-trail",
+    "rfc8785",
+    "archway"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "tsdown": "0.23.1",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

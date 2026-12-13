@@ -1,0 +1,773 @@
+import { createHmac } from "node:crypto";
+import { verifyReceiptChain } from "@archwayai/action-ledger-core";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createApp } from "./app.ts";
+import { createActionLedgerAuth } from "./auth.ts";
+import { createPool, runMigrations } from "./db/client.ts";
+import { createActionLedgerService, type SlackNotifier } from "./service.ts";
+
+const DATABASE_URL = process.env["DATABASE_URL"];
+
+function signSlackPayload(secret: string, payloadObj: unknown) {
+  const ts = Math.floor(Date.now() / 1000);
+  const rawBody = new URLSearchParams({ payload: JSON.stringify(payloadObj) }).toString();
+  const sig = `v0=${createHmac("sha256", secret).update(`v0:${ts}:${rawBody}`, "utf8").digest("hex")}`;
+  return { ts: String(ts), sig, rawBody };
+}
+
+describe.skipIf(!DATABASE_URL)(
+  "Archway Action Ledger real-Postgres governance & security invariants",
+  () => {
+    const AUTH_SECRET = "pg-test-auth-secret-minimum-32-bytes-long!!";
+    const WARRANT_SECRET = "pg-test-warrant-secret-minimum-32-bytes-long!!";
+    const SLACK_SECRET = "pg-test-slack-signing-secret-123456";
+
+    const pool = createPool(DATABASE_URL!);
+    const slackUpdates: Array<Record<string, unknown>> = [];
+    const mockSlack: SlackNotifier = {
+      postApprovalCard: vi.fn(async () => ({ channel: "C_APPROVALS", ts: "1765000000.000100" })),
+      updateDecisionCard: vi.fn(async (p) => {
+        slackUpdates.push(p as unknown as Record<string, unknown>);
+      }),
+    };
+
+    let fakeNow = new Date("2026-12-12T18:00:00.000Z");
+    const auth = createActionLedgerAuth({
+      pool,
+      origin: "http://localhost:4100",
+      secret: AUTH_SECRET,
+      trustedOrigins: ["http://localhost:4100", "http://localhost:4101"],
+    });
+    const service = createActionLedgerService({
+      pool,
+      auth,
+      warrantSecret: WARRANT_SECRET,
+      cockpitOrigin: "http://localhost:4101",
+      slack: mockSlack,
+      now: () => fakeNow,
+    });
+    const app = createApp({
+      auth,
+      service,
+      origin: "http://localhost:4100",
+      cockpitOrigin: "http://localhost:4101",
+      slackSigningSecret: SLACK_SECRET,
+    });
+    const COCKPIT_ORIGIN = "http://localhost:4101";
+
+    let orgA!: { orgId: string; userId: string; apiKey: string; agentId: string; cookie: string };
+    let orgB!: { orgId: string; userId: string; apiKey: string; agentId: string; cookie: string };
+
+    async function signIn(email: string, password: string): Promise<string> {
+      const res = await app.request("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:4100" },
+        body: JSON.stringify({ email, password }),
+      });
+      expect(res.status).toBe(200);
+      const cookies = res.headers.getSetCookie();
+      return cookies.map((c) => c.split(";")[0]).join("; ");
+    }
+
+    beforeAll(async () => {
+      await runMigrations(pool);
+      // Clean slate for test tables; disable truncate trigger ONLY during test-harness reset.
+      await pool.query(`ALTER TABLE al_receipts DISABLE TRIGGER trg_al_receipts_no_truncate`);
+      await pool.query(
+        `TRUNCATE al_decisions, al_warrants, al_actions, al_kill_switches, al_policies, al_api_keys, al_members, al_orgs, "session", "account", "verification", "user" CASCADE`,
+      );
+      await pool.query(`TRUNCATE al_receipts`);
+      await pool.query(`ALTER TABLE al_receipts ENABLE TRIGGER trg_al_receipts_no_truncate`);
+
+      const a = await service.bootstrapOrg({
+        slug: "acme-brand",
+        name: "Acme Brand",
+        ownerEmail: "owner@acme.test",
+        ownerPassword: "password-12345678",
+        ownerName: "Mike",
+        slackChannelId: "C_APPROVALS",
+        slackTeamId: "T_ACME_01",
+        ownerSlackUserId: "U_MIKE_OWNER",
+        initialPolicy: [
+          { action: "gorgias.note.add", mode: "require_approval" },
+          { action: "gorgias.tag.add", mode: "auto" },
+          {
+            action: "shopify.refund.create",
+            mode: "auto",
+            maxAmountCents: 5000,
+            dailyCapCents: 8000,
+          },
+        ],
+      });
+      const b = await service.bootstrapOrg({
+        slug: "other-brand",
+        name: "Other Brand",
+        ownerEmail: "owner@other.test",
+        ownerPassword: "password-12345678",
+        ownerName: "Other Owner",
+      });
+      orgA = { ...a, cookie: await signIn("owner@acme.test", "password-12345678") };
+      orgB = { ...b, cookie: await signIn("owner@other.test", "password-12345678") };
+    }, 30_000);
+
+    afterAll(async () => {
+      await pool.end();
+    });
+
+    it("enforces full propose -> human approve -> single-use warrant -> receipt chain + anti-self-approve", async () => {
+      // 1. Agent proposes Gorgias note (requires approval)
+      const proposeRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "gorgias-ticket-42-note-1",
+        },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:42",
+          subject: "customer@acme.test",
+          summary: "Add internal refund-eligibility note on ticket #42",
+          input: { ticketId: 42, body: "Verified order #9910; eligible for replacement." },
+        }),
+      });
+      expect(proposeRes.status).toBe(202);
+      const proposed = (await proposeRes.json()) as {
+        action: { id: string; status: string; payloadSha256: string; subjectRef: string };
+      };
+      expect(proposed.action.status).toBe("pending_approval");
+      expect(proposed.action.subjectRef).toMatch(/^subj_[0-9a-f]{32}$/);
+
+      // 2. Idempotent replay with same key & payload returns exact same action
+      const replayRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "gorgias-ticket-42-note-1",
+        },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:42",
+          subject: "customer@acme.test",
+          summary: "Add internal refund-eligibility note on ticket #42",
+          input: { ticketId: 42, body: "Verified order #9910; eligible for replacement." },
+        }),
+      });
+      expect(replayRes.status).toBe(202);
+      expect(((await replayRes.json()) as { action: { id: string } }).action.id).toBe(
+        proposed.action.id,
+      );
+
+      // 3. Agent physically CANNOT approve its own action
+      const selfVote = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: proposed.action.payloadSha256,
+          }),
+        },
+      );
+      expect(selfVote.status).toBe(403);
+      expect(((await selfVote.json()) as { code: string }).code).toBe("agent_not_allowed");
+
+      // 3b. CSRF protection refuses missing Origin, cross-site Sec-Fetch-Site, and non-JSON Content-Type
+      const noOrigin = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
+        {
+          method: "POST",
+          headers: { cookie: orgA.cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: proposed.action.payloadSha256,
+          }),
+        },
+      );
+      expect(noOrigin.status).toBe(403);
+      expect(((await noOrigin.json()) as { code: string }).code).toBe("csrf_origin_refused");
+
+      const textPlainCsrf = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "text/plain",
+          },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: proposed.action.payloadSha256,
+          }),
+        },
+      );
+      expect(textPlainCsrf.status).toBe(415);
+
+      // 4. Human trying to approve a tampered digest is refused
+      const badDigest = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "approve", payloadSha256: "f".repeat(64) }),
+        },
+      );
+      expect(badDigest.status).toBe(409);
+
+      // 5. Human approves exact digest in Cockpit
+      const approveRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: proposed.action.payloadSha256,
+          }),
+        },
+      );
+      expect(approveRes.status).toBe(200);
+      expect(slackUpdates.length).toBeGreaterThanOrEqual(1);
+
+      // 6. Agent polls GET /v1/actions/:id and receives signed single-use warrant
+      const pollRes = await app.request(`/v1/actions/${proposed.action.id}`, {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(pollRes.status).toBe(200);
+      const polled = (await pollRes.json()) as { action: { status: string }; warrant: string };
+      expect(polled.action.status).toBe("approved");
+      expect(polled.warrant).toMatch(/^war_v1\./);
+
+      // 7. Pre-flight verify passes
+      const preflight = await app.request("/v1/warrants/verify", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: polled.warrant }),
+      });
+      expect(preflight.status).toBe(200);
+
+      // 8. Complete consumes warrant once and writes receipt
+      const completeRes = await app.request(`/v1/actions/${proposed.action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          warrant: polled.warrant,
+          outcome: "succeeded",
+          providerRef: "gorgias_msg_777",
+        }),
+      });
+      expect(completeRes.status).toBe(200);
+
+      // 9. Single-use enforcement: second complete with same warrant is refused 409
+      const replayComplete = await app.request(`/v1/actions/${proposed.action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: polled.warrant, outcome: "succeeded" }),
+      });
+      expect(replayComplete.status).toBe(409);
+      expect(((await replayComplete.json()) as { code: string }).code).toBe(
+        "warrant_already_consumed",
+      );
+
+      // 10. Offline receipt chain verifies with zero raw customer email PII
+      const receiptsRes = await app.request("/v1/receipts", {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(receiptsRes.status).toBe(200);
+      const { receipts, verification } = (await receiptsRes.json()) as {
+        receipts: Parameters<typeof verifyReceiptChain>[0];
+        verification: ReturnType<typeof verifyReceiptChain>;
+      };
+      expect(verification.ok).toBe(true);
+      expect(verifyReceiptChain(receipts, { expectedOrgId: orgA.orgId }).ok).toBe(true);
+      expect(JSON.stringify(receipts)).not.toContain("customer@acme.test");
+    });
+
+    it("verifies Slack Model D signed approval and blocks unlinked Slack users", async () => {
+      const pRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:99",
+          input: { body: "Slack approval test" },
+        }),
+      });
+      const { action } = (await pRes.json()) as { action: { id: string; payloadSha256: string } };
+
+      // Unlinked user in Slack channel is refused 403
+      const unlinked = signSlackPayload(SLACK_SECRET, {
+        type: "block_actions",
+        user: { id: "U_RANDOM_MEMBER" },
+        actions: [
+          {
+            action_id: "archway_approve",
+            value: JSON.stringify({
+              orgId: orgA.orgId,
+              actionId: action.id,
+              payloadSha256: action.payloadSha256,
+            }),
+          },
+        ],
+      });
+      const denied = await app.request("/v1/webhooks/slack", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": unlinked.ts,
+          "x-slack-signature": unlinked.sig,
+        },
+        body: unlinked.rawBody,
+      });
+      expect(denied.status).toBe(403);
+
+      // Wrong Slack workspace (team.id) is refused 403 even for linked user ID
+      const wrongTeam = signSlackPayload(SLACK_SECRET, {
+        type: "block_actions",
+        team: { id: "T_ATTACKER_WORKSPACE" },
+        user: { id: "U_MIKE_OWNER" },
+        actions: [
+          {
+            action_id: "archway_approve",
+            value: JSON.stringify({
+              orgId: orgA.orgId,
+              actionId: action.id,
+              payloadSha256: action.payloadSha256,
+            }),
+          },
+        ],
+      });
+      const wrongTeamRes = await app.request("/v1/webhooks/slack", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": wrongTeam.ts,
+          "x-slack-signature": wrongTeam.sig,
+        },
+        body: wrongTeam.rawBody,
+      });
+      expect(wrongTeamRes.status).toBe(403);
+
+      // Linked owner in matching workspace approves via Slack Model D button
+      const linked = signSlackPayload(SLACK_SECRET, {
+        type: "block_actions",
+        team: { id: "T_ACME_01" },
+        channel: { id: "C_APPROVALS" },
+        message: { ts: "1765000000.000100" },
+        user: { id: "U_MIKE_OWNER" },
+        actions: [
+          {
+            action_id: "archway_approve",
+            value: JSON.stringify({
+              orgId: orgA.orgId,
+              actionId: action.id,
+              payloadSha256: action.payloadSha256,
+            }),
+          },
+        ],
+      });
+      const ok = await app.request("/v1/webhooks/slack", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": linked.ts,
+          "x-slack-signature": linked.sig,
+        },
+        body: linked.rawBody,
+      });
+      expect(ok.status).toBe(200);
+    });
+
+    it("enforces kill switch, daily spend caps, outcome_unknown reconciliation, two-org isolation, and append-only DB trigger", async () => {
+      // Concurrent daily spend cap race: 2 simultaneous $45 refunds against $80 cap -> strictly 1 auto (200) and 1 pending (202)
+      const [r1, r2] = await Promise.all([
+        app.request("/v1/actions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+            "idempotency-key": "refund-race-1",
+          },
+          body: JSON.stringify({
+            action: "shopify.refund.create",
+            target: "order:1001",
+            amountCents: 4500,
+            currency: "USD",
+            input: { orderId: 1001 },
+          }),
+        }),
+        app.request("/v1/actions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+            "idempotency-key": "refund-race-2",
+          },
+          body: JSON.stringify({
+            action: "shopify.refund.create",
+            target: "order:1002",
+            amountCents: 4500,
+            currency: "USD",
+            input: { orderId: 1002 },
+          }),
+        }),
+      ]);
+      const statuses = [r1.status, r2.status].toSorted((a, b) => a - b);
+      expect(statuses).toEqual([200, 202]);
+      const autoRes = r1.status === 200 ? r1 : r2;
+      const autoKey = r1.status === 200 ? "refund-race-1" : "refund-race-2";
+      const autoOrder = r1.status === 200 ? 1001 : 1002;
+      const { action: autoAction, warrant: autoWarrant } = (await autoRes.json()) as {
+        action: { id: string };
+        warrant: string;
+      };
+
+      // Engage org kill switch -> blocks already-approved warrant pre-flight, completion, replay warrant, AND new auto actions!
+      const swRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches`, {
+        method: "POST",
+        headers: {
+          cookie: orgA.cookie,
+          origin: COCKPIT_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scope: "org", reason: "Emergency drill" }),
+      });
+      expect(swRes.status).toBe(201);
+      const { id: switchId } = (await swRes.json()) as { id: string };
+
+      const blockedWarrant = await app.request("/v1/warrants/verify", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: autoWarrant }),
+      });
+      expect(blockedWarrant.status).toBe(409);
+
+      // Idempotent replay while kill switch is active must NOT re-issue the warrant
+      const replayKilled = await app.request("/v1/actions", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": autoKey,
+        },
+        body: JSON.stringify({
+          action: "shopify.refund.create",
+          target: `order:${autoOrder}`,
+          amountCents: 4500,
+          currency: "USD",
+          input: { orderId: autoOrder },
+        }),
+      });
+      expect(((await replayKilled.json()) as { warrant?: string }).warrant).toBeUndefined();
+
+      // Complete while kill switch is active is also blocked 409
+      const blockedComplete = await app.request(`/v1/actions/${autoAction.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: autoWarrant, outcome: "succeeded" }),
+      });
+      expect(blockedComplete.status).toBe(409);
+
+      const blockedPropose = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:1",
+          input: { tag: "vip" },
+        }),
+      });
+      expect(blockedPropose.status).toBe(403);
+
+      // Release kill switch
+      const relRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches/${switchId}`, {
+        method: "DELETE",
+        headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
+      });
+      expect(relRes.status).toBe(200);
+
+      // Report unknown outcome -> human reconciles
+      const unkRes = await app.request(`/v1/actions/${autoAction.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: autoWarrant, outcome: "unknown", errorCode: "timeout" }),
+      });
+      expect(unkRes.status).toBe(200);
+      expect(((await unkRes.json()) as { action: { status: string } }).action.status).toBe(
+        "outcome_unknown",
+      );
+
+      const recRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${autoAction.id}/reconcile`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            resolution: "confirmed_succeeded",
+            providerRef: "re_123",
+            note: "Verified in Stripe",
+          }),
+        },
+      );
+      expect(recRes.status).toBe(200);
+      expect(((await recRes.json()) as { action: { status: string } }).action.status).toBe(
+        "reconciled",
+      );
+
+      // Two-organization isolation: Org B cannot read Org A's actions, receipts, or controls
+      expect(
+        (
+          await app.request(`/v1/actions/${autoAction.id}`, {
+            headers: { authorization: `Bearer ${orgB.apiKey}` },
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (await app.request(`/v1/orgs/${orgA.orgId}/actions`, { headers: { cookie: orgB.cookie } }))
+          .status,
+      ).toBe(404);
+      expect(
+        (await app.request(`/v1/orgs/${orgA.orgId}/receipts`, { headers: { cookie: orgB.cookie } }))
+          .status,
+      ).toBe(404);
+
+      // Database-level FAIL-CLOSED RLS verified as a non-superuser role (both unset app.org_id AND cross-org)
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'al_rls_tester') THEN
+            CREATE ROLE al_rls_tester NOSUPERUSER NOBYPASSRLS;
+          END IF;
+        END $$;
+      `);
+      await pool.query(`GRANT USAGE ON SCHEMA public TO al_rls_tester`);
+      await pool.query(`GRANT SELECT ON al_actions, al_receipts, al_warrants TO al_rls_tester`);
+      const rlsClient = await pool.connect();
+      try {
+        await rlsClient.query("BEGIN");
+        await rlsClient.query("SET LOCAL ROLE al_rls_tester");
+        // Unset app.org_id must return ZERO rows (strictly fail-closed)
+        const unsetRows = await rlsClient.query(`SELECT id FROM al_actions`);
+        expect(unsetRows.rows).toHaveLength(0);
+        // Setting app.org_id to Org B must never reveal Org A
+        await rlsClient.query("SELECT set_config('app.org_id', $1, true)", [orgB.orgId]);
+        const leakedActions = await rlsClient.query(`SELECT id FROM al_actions WHERE org_id = $1`, [
+          orgA.orgId,
+        ]);
+        const leakedReceipts = await rlsClient.query(
+          `SELECT id FROM al_receipts WHERE org_id = $1`,
+          [orgA.orgId],
+        );
+        expect(leakedActions.rows).toHaveLength(0);
+        expect(leakedReceipts.rows).toHaveLength(0);
+        await rlsClient.query("COMMIT");
+      } finally {
+        rlsClient.release();
+      }
+
+      // Database-level append-only triggers refuse UPDATE, DELETE, and TRUNCATE on al_receipts
+      await expect(pool.query(`UPDATE al_receipts SET verb = 'tampered'`)).rejects.toThrow(
+        /append-only/,
+      );
+      await expect(pool.query(`DELETE FROM al_receipts`)).rejects.toThrow(/append-only/);
+      await expect(pool.query(`TRUNCATE al_receipts`)).rejects.toThrow(/append-only/);
+
+      // Final chain check for Org A is 100% valid
+      const chain = await service.verifyOrgReceipts(orgA.orgId);
+      expect(chain.ok).toBe(true);
+      expect(chain.count).toBeGreaterThanOrEqual(10);
+    }, 30_000);
+
+    it("enforces multi-agent warrant/kill-switch isolation, API key scopes, and 400 on invalid canonical payloads", async () => {
+      // Mint a second agent key in Org A
+      const keyRes = await app.request(`/v1/orgs/${orgA.orgId}/api-keys`, {
+        method: "POST",
+        headers: {
+          cookie: orgA.cookie,
+          origin: COCKPIT_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "Second Agent", agentId: "agt_secondary", env: "dev" }),
+      });
+      expect(keyRes.status).toBe(201);
+      const agentB = (await keyRes.json()) as { id: string; rawKey: string };
+
+      // Agent A proposes an auto-allowed action
+      const pRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:500",
+          input: { tag: "priority" },
+        }),
+      });
+      expect(pRes.status).toBe(200);
+      const { action, warrant } = (await pRes.json()) as {
+        action: { id: string };
+        warrant: string;
+      };
+
+      // Agent B in the SAME org cannot harvest Agent A's warrant via GET /v1/actions/:id
+      const peekB = await app.request(`/v1/actions/${action.id}`, {
+        headers: { authorization: `Bearer ${agentB.rawKey}` },
+      });
+      expect(peekB.status).toBe(200);
+      expect(((await peekB.json()) as { warrant?: string }).warrant).toBeUndefined();
+
+      // Agent B cannot complete Agent A's action (403 agent_mismatch)
+      const stealComplete = await app.request(`/v1/actions/${action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${agentB.rawKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant, outcome: "succeeded" }),
+      });
+      expect(stealComplete.status).toBe(403);
+      expect(((await stealComplete.json()) as { code: string }).code).toBe("agent_mismatch");
+
+      // Agent-scoped kill switch on Agent A blocks pre-flight verify even when called by Agent B (proxy scenario)
+      const swRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches`, {
+        method: "POST",
+        headers: {
+          cookie: orgA.cookie,
+          origin: COCKPIT_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scope: "agent", target: orgA.agentId, reason: "Agent A paused" }),
+      });
+      expect(swRes.status).toBe(201);
+      const { id: swId } = (await swRes.json()) as { id: string };
+
+      const proxyCheck = await app.request("/v1/warrants/verify", {
+        method: "POST",
+        headers: { authorization: `Bearer ${agentB.rawKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant }),
+      });
+      expect(proxyCheck.status).toBe(409);
+      expect(((await proxyCheck.json()) as { code: string }).code).toBe("kill_switch_active");
+
+      // Release Agent A switch
+      expect(
+        (
+          await app.request(`/v1/orgs/${orgA.orgId}/kill-switches/${swId}`, {
+            method: "DELETE",
+            headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Restrict Agent B's key to receipts:read only -> POST /v1/actions must return 403 insufficient_scope
+      await pool.query(
+        `UPDATE al_api_keys SET scopes = ARRAY['receipts:read']::TEXT[] WHERE id = $1`,
+        [agentB.id],
+      );
+      const readOnlyPropose = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${agentB.rawKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:501",
+          input: { tag: "vip" },
+        }),
+      });
+      expect(readOnlyPropose.status).toBe(403);
+      expect(((await readOnlyPropose.json()) as { code: string }).code).toBe("insufficient_scope");
+      expect(
+        (
+          await app.request("/v1/receipts", {
+            headers: { authorization: `Bearer ${agentB.rawKey}` },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Invalid canonical payload (lone surrogate) returns 400 invalid_canonical_payload (retryable: false), never 500
+      const badCanonical = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: '{"action":"gorgias.tag.add","target":"ticket:502","input":{"bad":"\\ud800"}}',
+      });
+      expect(badCanonical.status).toBe(400);
+      const badJson = (await badCanonical.json()) as { code: string; retryable: boolean };
+      expect(badJson.code).toBe("invalid_canonical_payload");
+      expect(badJson.retryable).toBe(false);
+
+      // Side-effect-free dryRun preview + camelCase Connect action name + caller-forced requireApproval
+      const beforeCount = (await service.verifyOrgReceipts(orgA.orgId)).count;
+      const previewRes = await app.request("/v1/actions?dryRun=true", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:503",
+          requireApproval: true,
+          input: { tag: "escalated" },
+        }),
+      });
+      expect(previewRes.status).toBe(200);
+      const previewJson = (await previewRes.json()) as {
+        dryRun: boolean;
+        evaluation: { decision: string; reason: string };
+      };
+      expect(previewJson.dryRun).toBe(true);
+      expect(previewJson.evaluation).toMatchObject({
+        decision: "require_approval",
+        reason: "caller_required_approval",
+      });
+      // Confirm preview wrote ZERO receipts
+      expect((await service.verifyOrgReceipts(orgA.orgId)).count).toBe(beforeCount);
+
+      // Connect camelCase action name accepted cleanly
+      const camelRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "connect.linear.addComment",
+          target: "issue:ARC-123",
+          input: { body: "Check comment" },
+        }),
+      });
+      expect(camelRes.status).toBe(202);
+
+      // Revoking Agent B's key immediately rejects future requests with 401 and writes api_key.revoked receipt
+      const revokeRes = await app.request(`/v1/orgs/${orgA.orgId}/api-keys/${agentB.id}`, {
+        method: "DELETE",
+        headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
+      });
+      expect(revokeRes.status).toBe(200);
+      const afterRevoke = await app.request("/v1/receipts", {
+        headers: { authorization: `Bearer ${agentB.rawKey}` },
+      });
+      expect(afterRevoke.status).toBe(401);
+
+      // SSE feed returns text/event-stream with explicit CORS credentials header for Cockpit EventSource
+      const sseController = new AbortController();
+      const sseRes = await app.request(`/v1/orgs/${orgA.orgId}/events`, {
+        headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
+        signal: sseController.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+      expect(sseRes.headers.get("access-control-allow-origin")).toBe(COCKPIT_ORIGIN);
+      expect(sseRes.headers.get("access-control-allow-credentials")).toBe("true");
+      sseController.abort();
+
+      // Org A chain remains 100% valid including api_key.created + api_key.revoked
+      const finalChain = await service.verifyOrgReceipts(orgA.orgId);
+      expect(finalChain.ok).toBe(true);
+    }, 30_000);
+  },
+);

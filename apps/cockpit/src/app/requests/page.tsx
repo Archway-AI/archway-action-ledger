@@ -1,0 +1,274 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  DecisionCard,
+  DeclineReasonPicker,
+  ReceiptAuditSection,
+  type DeclineReasonCode,
+} from "@archwayai/ui/decision";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
+import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
+
+export default function RequestsPage() {
+  const [orgId, setOrgId] = useState<string | null>(null);
+  const [actions, setActions] = useState<CockpitAction[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [decliningId, setDecliningId] = useState<string | null>(null);
+  const [declineReason, setDeclineReason] = useState<DeclineReasonCode>("missing_business_rule");
+  const [declineNote, setDeclineNote] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [reconcileNotes, setReconcileNotes] = useState<Record<string, string>>({});
+  const [reconcileRefs, setReconcileRefs] = useState<Record<string, string>>({});
+
+  const load = useCallback(async () => {
+    try {
+      setError(null);
+      const me = await cockpitApi.me();
+      const firstOrg = me.orgs[0]?.id ?? null;
+      setOrgId(firstOrg);
+      if (!firstOrg) return;
+      const res = await cockpitApi.listActions(firstOrg);
+      setActions(res.actions);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load queue");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Live SSE auto-refresh so newly proposed or Slack-decided actions appear immediately
+  useEffect(() => {
+    if (!orgId || typeof EventSource === "undefined") return;
+    const es = new EventSource(`${ACTION_LEDGER_URL}/v1/orgs/${encodeURIComponent(orgId)}/events`, {
+      withCredentials: true,
+    });
+    const onOpen = () => setLiveConnected(true);
+    const onMessage = (evt: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(evt.data)) as { type?: string };
+        if (parsed.type && parsed.type !== "connected") {
+          void load();
+        }
+      } catch {
+        // ignore malformed heartbeat frames
+      }
+    };
+    const onError = () => setLiveConnected(false);
+    es.addEventListener("open", onOpen);
+    es.addEventListener("message", onMessage);
+    es.addEventListener("error", onError);
+    return () => {
+      es.removeEventListener("open", onOpen);
+      es.removeEventListener("message", onMessage);
+      es.removeEventListener("error", onError);
+      setLiveConnected(false);
+      es.close();
+    };
+  }, [orgId, load]);
+
+  const unknownOutcomes = actions.filter((a) => a.status === "outcome_unknown");
+  const waiting = actions.filter((a) => a.status === "pending_approval");
+
+  async function onApprove(a: CockpitAction) {
+    if (!orgId) return;
+    await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
+    await load();
+  }
+
+  async function onSubmitDecline(a: CockpitAction) {
+    if (!orgId) return;
+    await cockpitApi.decide(orgId, a.id, {
+      verdict: "decline",
+      payloadSha256: a.payloadSha256,
+      declineReason,
+      note: declineNote || undefined,
+    });
+    setDecliningId(null);
+    setDeclineNote("");
+    await load();
+  }
+
+  async function onReconcile(
+    a: CockpitAction,
+    resolution: "confirmed_succeeded" | "confirmed_failed" | "compensated",
+  ) {
+    if (!orgId) return;
+    const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
+    const providerRef = reconcileRefs[a.id]?.trim() || undefined;
+    await cockpitApi.reconcile(orgId, a.id, {
+      resolution,
+      note,
+      ...(providerRef ? { providerRef } : {}),
+    });
+    await load();
+  }
+
+  return (
+    <div className="mx-auto flex max-w-2xl flex-col gap-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Needs you</h1>
+          <p className="text-sm text-ds-muted">
+            {unknownOutcomes.length} needs resolution · {waiting.length} waiting for approval
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {liveConnected ? <Badge tone="ok">Live</Badge> : null}
+          <Button variant="secondary" size="sm" onClick={() => void load()}>
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {error ? (
+        <Card>
+          <CardContent className="pt-4 text-sm text-ds-danger">
+            {error} —{" "}
+            <a href="/sign-in" className="underline">
+              Sign in first
+            </a>
+            .
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {unknownOutcomes.length > 0 ? (
+        <section aria-label="Needs resolution" className="flex flex-col gap-3">
+          <h2 className="text-xs font-semibold tracking-wider text-ds-warning uppercase">
+            Needs resolution (uncertain external effect)
+          </h2>
+          {unknownOutcomes.map((a) => (
+            <Card key={a.id} className="border-ds-warning/50">
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-base">{a.summary ?? a.action}</CardTitle>
+                  <Badge tone="warn">outcome_unknown</Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                <p className="text-sm text-ds-muted">
+                  Target <span className="aui-mono">{a.target}</span> · Agent{" "}
+                  <span className="aui-mono">{a.agentName ?? a.agentId}</span>
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Input
+                    aria-label="Provider reference (optional)"
+                    placeholder="Provider reference (optional, e.g. re_123)"
+                    value={reconcileRefs[a.id] ?? ""}
+                    onChange={(e) =>
+                      setReconcileRefs((prev) => ({ ...prev, [a.id]: e.target.value }))
+                    }
+                  />
+                  <Input
+                    aria-label="Reconciliation note"
+                    placeholder="Reconciliation note (e.g. checked Gorgias / Stripe)"
+                    value={reconcileNotes[a.id] ?? ""}
+                    onChange={(e) =>
+                      setReconcileNotes((prev) => ({ ...prev, [a.id]: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void onReconcile(a, "confirmed_succeeded")}
+                  >
+                    Confirmed succeeded
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void onReconcile(a, "confirmed_failed")}
+                  >
+                    Confirmed no effect
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void onReconcile(a, "compensated")}
+                  >
+                    Compensated / reversed
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </section>
+      ) : null}
+
+      <section aria-label="Waiting approvals" className="flex flex-col gap-4">
+        {waiting.length === 0 ? (
+          <Card>
+            <CardContent className="py-10 text-center text-sm text-ds-muted">
+              All clear — no actions waiting for your approval.
+            </CardContent>
+          </Card>
+        ) : (
+          waiting.map((a) => {
+            const amountText =
+              a.amountCents !== null && a.currency
+                ? ` · ${(a.amountCents / 100).toFixed(2)} ${a.currency}`
+                : "";
+            return (
+              <div key={a.id} className="flex flex-col gap-2">
+                <DecisionCard
+                  eyebrow={`${a.action} · ${a.agentName ?? a.agentId}${amountText}`}
+                  urgencyLabel={`${a.risk} risk`}
+                  highRisk={a.risk === "high" || a.risk === "critical"}
+                  headline={a.summary ?? `${a.action} on ${a.target}`}
+                  artifact={
+                    <pre className="overflow-x-auto rounded-md bg-ds-subtle p-3 text-xs text-ds-foreground">
+                      {JSON.stringify({ target: a.target, input: a.input }, null, 2)}
+                    </pre>
+                  }
+                  trustLine={`Policy: ${a.policyReason} · Digest locked (${a.payloadSha256.slice(0, 12)}…)`}
+                  primaryLabel="Approve & issue warrant"
+                  onPrimary={() => void onApprove(a)}
+                  declineLabel="Decline"
+                  onDecline={() => setDecliningId(decliningId === a.id ? null : a.id)}
+                  detailsHref={`#details-${a.id}`}
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className="text-xs text-ds-muted underline"
+                    onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                  >
+                    {expandedId === a.id
+                      ? "Hide cryptographic proof"
+                      : "Inspect cryptographic proof"}
+                  </button>
+                </div>
+                {expandedId === a.id ? (
+                  <ReceiptAuditSection
+                    audit={{
+                      requestId: a.id,
+                      revision: 1,
+                      previewDigest: a.payloadSha256,
+                      policyBundle: a.policyReason,
+                    }}
+                  />
+                ) : null}
+                {decliningId === a.id ? (
+                  <DeclineReasonPicker
+                    selected={declineReason}
+                    onSelect={setDeclineReason}
+                    noteValue={declineNote}
+                    onNoteChange={setDeclineNote}
+                    onCancel={() => setDecliningId(null)}
+                    onSubmit={() => void onSubmitDecline(a)}
+                  />
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run publish --dry-run only (do not publish to npm)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish @archwayai/action-ledger* packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-publish
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify
+      - name: Publish packages in dependency order (OIDC Trusted Publisher or NPM_TOKEN)
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for pkg in packages/core packages/server packages/sdk; do
+            name=$(node -p "JSON.parse(require('node:fs').readFileSync('$pkg/package.json', 'utf8')).name")
+            version=$(node -p "JSON.parse(require('node:fs').readFileSync('$pkg/package.json', 'utf8')).version")
+            echo "=== Checking ${name}@${version} ($pkg) ==="
+            published=$(npm view "${name}@${version}" version --registry https://registry.npmjs.org 2>/dev/null || true)
+            if [ "$published" = "$version" ]; then
+              echo "Skipping ${name}@${version} (already published on registry.npmjs.org)"
+              continue
+            fi
+            echo "=== Publishing ${name}@${version} ($pkg) ==="
+            if [ "$DRY_RUN" = "true" ]; then
+              pnpm --dir "$pkg" publish --access public --no-git-checks --dry-run
+            else
+              pnpm --dir "$pkg" publish --access public --no-git-checks --provenance
+            fi
+          done

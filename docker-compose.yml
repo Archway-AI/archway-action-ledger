@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: archway
+      POSTGRES_PASSWORD: archway_dev_password
+      POSTGRES_DB: archway_action_ledger
+    ports:
+      - "127.0.0.1:54329:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archway -d archway_action_ledger"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  server:
+    build:
+      context: .
+      dockerfile: packages/server/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://archway:archway_dev_password@postgres:5432/archway_action_ledger
+      ACTION_LEDGER_AUTH_SECRET: ${ACTION_LEDGER_AUTH_SECRET:-dev-only-change-me-at-least-32-chars-secret}
+      ACTION_LEDGER_WARRANT_SECRET: ${ACTION_LEDGER_WARRANT_SECRET:-dev-only-change-me-at-least-32-chars-warrant}
+      ACTION_LEDGER_ORIGIN: ${ACTION_LEDGER_ORIGIN:-http://localhost:4100}
+      COCKPIT_ORIGIN: ${COCKPIT_ORIGIN:-http://localhost:4101}
+      ACTION_LEDGER_BOOTSTRAP_ORG: ${ACTION_LEDGER_BOOTSTRAP_ORG:-}
+      ACTION_LEDGER_BOOTSTRAP_EMAIL: ${ACTION_LEDGER_BOOTSTRAP_EMAIL:-}
+      ACTION_LEDGER_BOOTSTRAP_PASSWORD: ${ACTION_LEDGER_BOOTSTRAP_PASSWORD:-}
+      ACTION_LEDGER_BOOTSTRAP_PRINT_KEY: ${ACTION_LEDGER_BOOTSTRAP_PRINT_KEY:-}
+      PORT: "4100"
+    ports:
+      - "127.0.0.1:4100:4100"

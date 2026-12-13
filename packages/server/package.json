@@ -1,0 +1,69 @@
+{
+  "name": "@archwayai/action-ledger-server",
+  "version": "0.1.0",
+  "description": "Archway Action Ledger HTTP governance server: Hono API, Better Auth, Postgres (RLS + append-only receipts), and Slack Model D approval courier.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Archway-AI/archway-action-ledger.git",
+    "directory": "packages/server"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-action-ledger/issues"
+  },
+  "keywords": [
+    "action-ledger",
+    "ai-agents",
+    "governance",
+    "hitl",
+    "approvals",
+    "slack",
+    "postgres",
+    "hono",
+    "archway"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "src/db/migrations",
+    "README.md"
+  ],
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "bin": {
+    "action-ledger-server": "./dist/bin.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --exclude '**/*.pg.test.ts'",
+    "test:pg": "vitest run src/server.pg.test.ts"
+  },
+  "dependencies": {
+    "@archwayai/action-ledger-core": "workspace:*",
+    "better-auth": "1.7.29",
+    "hono": "4.13.13",
+    "pg": "8.23.1",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "tsdown": "0.23.1",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

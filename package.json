@@ -1,0 +1,35 @@
+{
+  "name": "archway-action-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Archway Action Ledger: Hook-in approvals, spend caps, kill switches, single-use warrants, and verifiable receipts for AI agents.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.34.7",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "oxlint && prettier --check .",
+    "format": "prettier --write .",
+    "test": "turbo run build && turbo run test",
+    "test:pg": "pnpm --filter @archwayai/action-ledger-server test:pg",
+    "verify": "pnpm budget:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test",
+    "budget:check": "node scripts/budget-check.ts",
+    "dco:check": "node scripts/dco-check.ts",
+    "dev": "pnpm --filter @archwayai/action-ledger build && node packages/sdk/dist/cli.mjs dev",
+    "dev:demo": "pnpm --filter @archwayai/action-ledger-server... build && pnpm --filter @archwayai/action-ledger build && node scripts/demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "oxlint": "1.88.0",
+    "prettier": "3.9.10",
+    "tsdown": "0.23.1",
+    "turbo": "2.11.8",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}
