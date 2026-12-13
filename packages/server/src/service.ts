@@ -216,11 +216,28 @@ async function loadActivePolicyTx(client: pg.PoolClient, orgId: string): Promise
   return { version: row.version, rules: parsed.data };
 }
 
+export interface OrgEventBus {
+  on(orgId: string, listener: (evt: Record<string, unknown>) => void): void;
+  off(orgId: string, listener: (evt: Record<string, unknown>) => void): void;
+  listenerCount(orgId: string): number;
+}
+
 export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   const now = cfg.now ?? (() => new Date());
   const subjectPepper = cfg.subjectPepper ?? deriveSubjectPepper(cfg.warrantSecret);
-  const events = new EventEmitter();
-  events.setMaxListeners(100);
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(100);
+  const events: OrgEventBus = {
+    on(orgId, listener) {
+      emitter.on(orgId, listener);
+    },
+    off(orgId, listener) {
+      emitter.off(orgId, listener);
+    },
+    listenerCount(orgId) {
+      return emitter.listenerCount(orgId);
+    },
+  };
 
   const approvalUrlFor = (orgId: string, actionId: string) =>
     `${cfg.cockpitOrigin.replace(/\/$/, "")}/requests?org=${encodeURIComponent(orgId)}&action=${encodeURIComponent(actionId)}`;
@@ -367,7 +384,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   }
 
   function emitOrgEvent(orgId: string, type: string, payload: Record<string, unknown>): void {
-    events.emit(orgId, { type, at: now().toISOString(), ...payload });
+    emitter.emit(orgId, { type, at: now().toISOString(), ...payload });
   }
 
   /** Lazily expires overdue approvals and marks uncompleted expired warrants as outcome_unknown. */
@@ -444,12 +461,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     );
     let userId = existing.rows[0]?.id;
     if (!userId) {
-      const created = await cfg.auth.auth.api.signUpEmail({
-        body: {
-          email: input.ownerEmail.toLowerCase(),
-          password: input.ownerPassword,
-          name: input.ownerName,
-        },
+      const created = await cfg.auth.signUpEmail({
+        email: input.ownerEmail.toLowerCase(),
+        password: input.ownerPassword,
+        name: input.ownerName,
       });
       userId = created.user.id;
     }
@@ -822,11 +837,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
       if (meta.channel === "slack") {
-        if (
-          row.slack_channel &&
-          meta.expectedSlackChannel &&
-          row.slack_channel !== meta.expectedSlackChannel
-        ) {
+        if (row.slack_channel && row.slack_channel !== meta.expectedSlackChannel) {
           throw new ServiceError(403, {
             code: "slack_channel_mismatch",
             message: "Slack interaction channel does not match the original approval card.",
@@ -834,7 +845,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
             next_action: "Use the original Slack approval card or Cockpit.",
           });
         }
-        if (row.slack_ts && meta.expectedSlackTs && row.slack_ts !== meta.expectedSlackTs) {
+        if (row.slack_ts && row.slack_ts !== meta.expectedSlackTs) {
           throw new ServiceError(403, {
             code: "slack_message_mismatch",
             message: "Slack interaction message does not match the original approval card.",
@@ -1239,6 +1250,13 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         `UPDATE al_actions SET status = 'reconciled', updated_at = $3 WHERE org_id = $1 AND id = $2 RETURNING *`,
         [orgId, actionId, ts],
       );
+      await client.query(
+        `UPDATE al_warrants
+         SET reconciliation_note = $3,
+             provider_ref = COALESCE($4, provider_ref)
+         WHERE org_id = $1 AND action_id = $2`,
+        [orgId, actionId, input.note, input.providerRef ?? null],
+      );
       const receipt = await appendReceiptTx(client, {
         orgId,
         verb: "action.reconciled",
@@ -1252,7 +1270,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           ...(input.providerRef ? { providerRef: input.providerRef } : {}),
         },
       });
-      return { action: rowToAction(updated.rows[0]!), receipt };
+      return { action: rowToAction(updated.rows[0]!), receipt, reconciliationNote: input.note };
     });
     emitOrgEvent(orgId, "action.reconciled", { actionId });
     return out;
@@ -1320,6 +1338,48 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
+  async function assertHumanMember(
+    human: HumanPrincipal,
+    orgId: string,
+    allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[] = [
+      "owner",
+      "admin",
+      "approver",
+      "viewer",
+    ],
+  ): Promise<string> {
+    return requireMember(orgId, human.userId, allowedRoles);
+  }
+
+  async function getActionForHuman(
+    human: HumanPrincipal,
+    orgId: string,
+    actionId: string,
+  ): Promise<{ action: ActionView; receipts: ReceiptRecord[] }> {
+    await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    return withOrgTx(cfg.pool, orgId, async (client) => {
+      await sweepOrgTx(client, orgId);
+      const res = await client.query<ActionRow>(
+        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 LIMIT 1`,
+        [orgId, actionId],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new ServiceError(404, {
+          code: "action_not_found",
+          message: "Action not found.",
+          retryable: false,
+          next_action: "Verify the action ID and organization scope.",
+        });
+      }
+      const rRes = await client.query<ReceiptRow>(
+        `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC`,
+        [orgId, actionId],
+      );
+      return { action: rowToAction(row), receipts: rRes.rows.map(rowToReceipt) };
+    });
+  }
+
   async function listActionsForHuman(
     human: HumanPrincipal,
     orgId: string,
@@ -1328,7 +1388,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
-      const limit = Math.min(Math.max(opts.limit ?? 100, 1), 200);
+      const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
       const res = opts.status
         ? await client.query<ActionRow>(
             `SELECT * FROM al_actions WHERE org_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT $3`,
@@ -1478,6 +1538,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   ): Promise<{ policy: PolicyDocument; receipt: ReceiptRecord }> {
     await requireMember(orgId, human.userId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`al_policy:${orgId}`]);
       const cur = await client.query<{ version: number }>(
         `SELECT COALESCE(MAX(version), 0) AS version FROM al_policies WHERE org_id = $1`,
         [orgId],
@@ -1738,6 +1799,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     completeAction,
     reconcileAction,
     getActionForAgent,
+    getActionForHuman,
+    assertHumanMember,
     listActionsForHuman,
     listReceipts,
     verifyOrgReceipts,

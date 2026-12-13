@@ -12,7 +12,7 @@ export function createEveCommerceTools(opts: { ledgerUrl: string; apiKey: string
 
   const addOrderTag = governedTool(
     {
-      description: "Add an operational tag to a Shopify or Archway Commerce order",
+      description: "Add an operational tag to a Shopify or commerce store order",
       async execute(input: { orderId: string; tag: string }) {
         return { tagged: true, orderId: input.orderId, tag: input.tag };
       },

@@ -10,7 +10,18 @@ import { createActionLedger } from "@archwayai/action-ledger";
 async function run() {
   const ledgerUrl = process.env["ACTION_LEDGER_URL"] ?? "http://127.0.0.1:4100";
   const apiKey = process.env["ACTION_LEDGER_API_KEY"];
-  const ticketId = process.env["GORGIAS_TICKET_ID"] ?? "demo-ticket-42";
+  const domain = process.env["GORGIAS_DOMAIN"]?.trim();
+  const email = process.env["GORGIAS_EMAIL"]?.trim();
+  const gorgiasKey = process.env["GORGIAS_API_KEY"]?.trim();
+  const liveTicketId = process.env["GORGIAS_TICKET_ID"]?.trim();
+  const anyLiveVar = Boolean(domain || email || gorgiasKey);
+  if (anyLiveVar && (!domain || !email || !gorgiasKey || !liveTicketId)) {
+    console.error(
+      "Live Gorgias mode requires all four env vars: GORGIAS_DOMAIN, GORGIAS_EMAIL, GORGIAS_API_KEY, and GORGIAS_TICKET_ID.",
+    );
+    process.exit(1);
+  }
+  const ticketId = liveTicketId ?? "demo-ticket-42";
   const body =
     process.env["NOTE_BODY"] ??
     `Archway Action Ledger check (${new Date().toISOString().slice(0, 10)}): internal note from approved test.`;
@@ -33,10 +44,7 @@ async function run() {
       input: { ticketId, body, channel: "internal-note" },
     },
     async (warrant) => {
-      const domain = process.env["GORGIAS_DOMAIN"];
-      const email = process.env["GORGIAS_EMAIL"];
-      const key = process.env["GORGIAS_API_KEY"];
-      if (!domain || !email || !key) {
+      if (!domain || !email || !gorgiasKey) {
         return { dryRun: true, ticketId, warrantId: warrant.actionId };
       }
       const res = await fetch(
@@ -44,11 +52,17 @@ async function run() {
         {
           method: "POST",
           headers: {
-            authorization: `Basic ${Buffer.from(`${email}:${key}`).toString("base64")}`,
+            authorization: `Basic ${Buffer.from(`${email}:${gorgiasKey}`).toString("base64")}`,
             "content-type": "application/json",
             "idempotency-key": warrant.actionId,
           },
-          body: JSON.stringify({ channel: "internal-note", via: "api", body_text: body }),
+          body: JSON.stringify({
+            channel: "internal-note",
+            via: "api",
+            from_agent: true,
+            sender: { email },
+            body_text: body,
+          }),
         },
       );
       if (!res.ok) throw new Error(`Gorgias HTTP ${res.status}`);

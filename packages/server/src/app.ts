@@ -121,8 +121,9 @@ async function parseJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
 
 export function createApp(opts: AppOptions) {
   const app = new Hono();
+  const normalizedCockpitOrigin = new URL(opts.cockpitOrigin).origin;
   const trustedOrigins = new Set(
-    [opts.cockpitOrigin, opts.origin]
+    [normalizedCockpitOrigin, opts.origin]
       .filter((o): o is string => Boolean(o))
       .map((o) => new URL(o).origin),
   );
@@ -130,7 +131,7 @@ export function createApp(opts: AppOptions) {
   app.use(
     "*",
     cors({
-      origin: opts.cockpitOrigin,
+      origin: normalizedCockpitOrigin,
       credentials: true,
       allowHeaders: ["content-type", "authorization", "idempotency-key"],
       allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -311,10 +312,38 @@ export function createApp(opts: AppOptions) {
     return c.json(out);
   });
 
+  function parseNonNegIntQuery(raw: string | undefined, name: string): number | undefined {
+    if (raw === undefined || raw === "") return undefined;
+    if (!/^\d+$/.test(raw)) {
+      throw new ServiceError(400, {
+        code: "validation_error",
+        message: `Query parameter '${name}' must be a non-negative integer.`,
+        retryable: false,
+        next_action: `Pass a valid non-negative integer for '${name}'.`,
+      });
+    }
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isSafeInteger(n)) {
+      throw new ServiceError(400, {
+        code: "validation_error",
+        message: `Query parameter '${name}' is out of range.`,
+        retryable: false,
+        next_action: `Pass a safe integer for '${name}'.`,
+      });
+    }
+    return n;
+  }
+
   app.get("/v1/receipts", async (c) => {
     const agent = await requireAgent(c, "receipts:read");
     const actionId = c.req.query("actionId") || undefined;
-    const receipts = await opts.service.listReceipts(agent.orgId, actionId ? { actionId } : {});
+    const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
+    const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
+    const receipts = await opts.service.listReceipts(agent.orgId, {
+      ...(actionId ? { actionId } : {}),
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
     const verification = await opts.service.verifyOrgReceipts(agent.orgId);
     return c.json({ receipts, verification });
   });
@@ -329,12 +358,22 @@ export function createApp(opts: AppOptions) {
   app.get("/v1/orgs/:orgId/actions", async (c) => {
     const human = await requireHuman(c);
     const statusParam = c.req.query("status") as ActionStatus | undefined;
-    const actions = await opts.service.listActionsForHuman(
+    const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
+    const actions = await opts.service.listActionsForHuman(human, c.req.param("orgId"), {
+      ...(statusParam ? { status: statusParam } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return c.json({ actions });
+  });
+
+  app.get("/v1/orgs/:orgId/actions/:id", async (c) => {
+    const human = await requireHuman(c);
+    const out = await opts.service.getActionForHuman(
       human,
       c.req.param("orgId"),
-      statusParam ? { status: statusParam } : {},
+      c.req.param("id"),
     );
-    return c.json({ actions });
+    return c.json(out);
   });
 
   app.post("/v1/orgs/:orgId/actions/:id/decide", async (c) => {
@@ -365,10 +404,15 @@ export function createApp(opts: AppOptions) {
   app.get("/v1/orgs/:orgId/receipts", async (c) => {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
-    // Enforce org membership before returning receipts
-    await opts.service.listActionsForHuman(human, orgId, { limit: 1 });
+    await opts.service.assertHumanMember(human, orgId);
     const actionId = c.req.query("actionId") || undefined;
-    const receipts = await opts.service.listReceipts(orgId, actionId ? { actionId } : {});
+    const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
+    const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
+    const receipts = await opts.service.listReceipts(orgId, {
+      ...(actionId ? { actionId } : {}),
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
     const verification = await opts.service.verifyOrgReceipts(orgId);
     return c.json({ receipts, verification });
   });
@@ -426,27 +470,52 @@ export function createApp(opts: AppOptions) {
   app.get("/v1/orgs/:orgId/events", async (c) => {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
-    await opts.service.listActionsForHuman(human, orgId, { limit: 1 });
+    await opts.service.assertHumanMember(human, orgId);
+    let cleanupRef: (() => void) | null = null;
     const stream = new ReadableStream({
       start(controller) {
         const enc = new TextEncoder();
+        let closed = false;
         const send = (evt: Record<string, unknown>) => {
+          if (closed) return;
           try {
             controller.enqueue(enc.encode(`data: ${JSON.stringify(evt)}\n\n`));
           } catch {
-            opts.service.events.off(orgId, send);
+            cleanup();
           }
         };
-        send({ type: "connected", orgId });
-        opts.service.events.on(orgId, send);
-        c.req.raw.signal.addEventListener("abort", () => {
+        const heartbeat = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(enc.encode(": keep-alive\n\n"));
+          } catch {
+            cleanup();
+          }
+        }, 25_000);
+        heartbeat.unref?.();
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(heartbeat);
           opts.service.events.off(orgId, send);
+          c.req.raw.signal.removeEventListener("abort", cleanup);
           try {
             controller.close();
           } catch {
             // already closed
           }
-        });
+        };
+        cleanupRef = cleanup;
+        send({ type: "connected", orgId });
+        opts.service.events.on(orgId, send);
+        if (c.req.raw.signal.aborted) {
+          cleanup();
+        } else {
+          c.req.raw.signal.addEventListener("abort", cleanup, { once: true });
+        }
+      },
+      cancel() {
+        cleanupRef?.();
       },
     });
     const reqOrigin = c.req.header("origin");
@@ -459,7 +528,6 @@ export function createApp(opts: AppOptions) {
     if (reqOrigin && trustedOrigins.has(reqOrigin)) {
       sseHeaders["access-control-allow-origin"] = reqOrigin;
       sseHeaders["access-control-allow-credentials"] = "true";
-      sseHeaders["vary"] = "Origin";
     }
     return new Response(stream, { headers: sseHeaders });
   });

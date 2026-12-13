@@ -7,7 +7,26 @@ import { createActionLedgerService } from "./service.ts";
 import { createSlackNotifier } from "./slack.ts";
 
 async function main() {
+  const migrateOnly =
+    process.argv.includes("--migrate-only") || process.env["ACTION_LEDGER_MIGRATE_ONLY"] === "1";
+  const skipMigrations = process.env["ACTION_LEDGER_SKIP_MIGRATIONS"] === "1";
+
   const databaseUrl = process.env["DATABASE_URL"];
+  if (!databaseUrl) {
+    console.error("Missing required env var: DATABASE_URL");
+    process.exit(1);
+  }
+  if (migrateOnly) {
+    const migratePool = createPool(databaseUrl);
+    try {
+      await runMigrations(migratePool);
+      console.log("[action-ledger] migrations applied cleanly.");
+    } finally {
+      await migratePool.end();
+    }
+    return;
+  }
+
   const authSecret = process.env["ACTION_LEDGER_AUTH_SECRET"];
   const warrantSecret = process.env["ACTION_LEDGER_WARRANT_SECRET"];
   const port = Number(process.env["PORT"] ?? "4100");
@@ -15,7 +34,7 @@ async function main() {
   const origin = process.env["ACTION_LEDGER_ORIGIN"] ?? `http://localhost:${port}`;
   const cockpitOrigin = process.env["COCKPIT_ORIGIN"] ?? "http://localhost:4101";
 
-  if (!databaseUrl || !authSecret || !warrantSecret) {
+  if (!authSecret || !warrantSecret) {
     console.error(
       "Missing required env vars: DATABASE_URL, ACTION_LEDGER_AUTH_SECRET, ACTION_LEDGER_WARRANT_SECRET",
     );
@@ -23,7 +42,9 @@ async function main() {
   }
 
   const pool = createPool(databaseUrl);
-  await runMigrations(pool);
+  if (!skipMigrations) {
+    await runMigrations(pool);
+  }
 
   const googleId = process.env["GOOGLE_CLIENT_ID"];
   const googleSecret = process.env["GOOGLE_CLIENT_SECRET"];

@@ -34,11 +34,21 @@ const packages = ["packages", "apps"].flatMap((top) => {
   }
 });
 
+const examples = (() => {
+  try {
+    return readdirSync(join(root, "examples"))
+      .map((name) => join(root, "examples", name))
+      .filter((dir) => statSync(dir).isDirectory());
+  } catch {
+    return [];
+  }
+})();
+
 let prodSrcLoc = 0;
 let sqlMigrations = 0;
 const privateDeps: string[] = [];
 
-for (const pkgDir of packages) {
+for (const pkgDir of [...packages, ...examples]) {
   const pkgJsonPath = join(pkgDir, "package.json");
   try {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
@@ -56,7 +66,9 @@ for (const pkgDir of packages) {
   } catch {
     // ignore missing package.json
   }
+}
 
+for (const pkgDir of packages) {
   for (const file of walk(join(pkgDir, "src"))) {
     if (file.endsWith(".sql")) {
       sqlMigrations++;
@@ -84,7 +96,7 @@ if (privateDeps.length > 0) {
 }
 
 console.log(
-  `[budget-check] packages=${packages.length}/${MAX_WORKSPACE_PACKAGES} prodSrcLoc=${prodSrcLoc}/${MAX_PROD_SRC_LOC} sqlMigrations=${sqlMigrations}/${MAX_SQL_MIGRATIONS} privateDeps=${privateDeps.length}`,
+  `[budget-check] packages=${packages.length}/${MAX_WORKSPACE_PACKAGES} examples=${examples.length} prodSrcLoc=${prodSrcLoc}/${MAX_PROD_SRC_LOC} sqlMigrations=${sqlMigrations}/${MAX_SQL_MIGRATIONS} privateDeps=${privateDeps.length}`,
 );
 
 if (failures.length > 0) {

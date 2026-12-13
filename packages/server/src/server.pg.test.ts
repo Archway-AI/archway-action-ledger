@@ -6,7 +6,18 @@ import { createActionLedgerAuth } from "./auth.ts";
 import { createPool, runMigrations } from "./db/client.ts";
 import { createActionLedgerService, type SlackNotifier } from "./service.ts";
 
-const DATABASE_URL = process.env["DATABASE_URL"];
+const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"];
+
+function assertDisposableTestDatabase(urlStr: string): void {
+  if (process.env["ALLOW_DESTRUCTIVE_PG_TEST"] === "1") return;
+  const dbName = new URL(urlStr).pathname.replace(/^\//, "");
+  if (!/(?:^|[_-])test$/i.test(dbName)) {
+    throw new Error(
+      `Refusing to run destructive integration tests against database '${dbName}'. ` +
+        `Use a disposable database ending in '_test' or '-test' via TEST_DATABASE_URL (or set ALLOW_DESTRUCTIVE_PG_TEST=1).`,
+    );
+  }
+}
 
 function signSlackPayload(secret: string, payloadObj: unknown) {
   const ts = Math.floor(Date.now() / 1000);
@@ -15,14 +26,14 @@ function signSlackPayload(secret: string, payloadObj: unknown) {
   return { ts: String(ts), sig, rawBody };
 }
 
-describe.skipIf(!DATABASE_URL)(
+describe.skipIf(!TEST_DATABASE_URL)(
   "Archway Action Ledger real-Postgres governance & security invariants",
   () => {
     const AUTH_SECRET = "pg-test-auth-secret-minimum-32-bytes-long!!";
     const WARRANT_SECRET = "pg-test-warrant-secret-minimum-32-bytes-long!!";
     const SLACK_SECRET = "pg-test-slack-signing-secret-123456";
 
-    const pool = createPool(DATABASE_URL!);
+    const pool = createPool(TEST_DATABASE_URL!);
     const slackUpdates: Array<Record<string, unknown>> = [];
     const mockSlack: SlackNotifier = {
       postApprovalCard: vi.fn(async () => ({ channel: "C_APPROVALS", ts: "1765000000.000100" })),
@@ -70,6 +81,7 @@ describe.skipIf(!DATABASE_URL)(
     }
 
     beforeAll(async () => {
+      assertDisposableTestDatabase(TEST_DATABASE_URL!);
       await runMigrations(pool);
       // Clean slate for test tables; disable truncate trigger ONLY during test-harness reset.
       await pool.query(`ALTER TABLE al_receipts DISABLE TRIGGER trg_al_receipts_no_truncate`);
@@ -84,10 +96,10 @@ describe.skipIf(!DATABASE_URL)(
         name: "Acme Brand",
         ownerEmail: "owner@acme.test",
         ownerPassword: "password-12345678",
-        ownerName: "Mike",
+        ownerName: "Alex Owner",
         slackChannelId: "C_APPROVALS",
         slackTeamId: "T_ACME_01",
-        ownerSlackUserId: "U_MIKE_OWNER",
+        ownerSlackUserId: "U_OWNER_01",
         initialPolicy: [
           { action: "gorgias.note.add", mode: "require_approval" },
           { action: "gorgias.tag.add", mode: "auto" },
@@ -336,7 +348,7 @@ describe.skipIf(!DATABASE_URL)(
       const wrongTeam = signSlackPayload(SLACK_SECRET, {
         type: "block_actions",
         team: { id: "T_ATTACKER_WORKSPACE" },
-        user: { id: "U_MIKE_OWNER" },
+        user: { id: "U_OWNER_01" },
         actions: [
           {
             action_id: "archway_approve",
@@ -365,7 +377,7 @@ describe.skipIf(!DATABASE_URL)(
         team: { id: "T_ACME_01" },
         channel: { id: "C_APPROVALS" },
         message: { ts: "1765000000.000100" },
-        user: { id: "U_MIKE_OWNER" },
+        user: { id: "U_OWNER_01" },
         actions: [
           {
             action_id: "archway_approve",
@@ -525,9 +537,19 @@ describe.skipIf(!DATABASE_URL)(
         },
       );
       expect(recRes.status).toBe(200);
-      expect(((await recRes.json()) as { action: { status: string } }).action.status).toBe(
-        "reconciled",
+      const recJson = (await recRes.json()) as {
+        action: { status: string };
+        receipt: { body: Record<string, unknown> };
+        reconciliationNote: string;
+      };
+      expect(recJson.action.status).toBe("reconciled");
+      expect(recJson.reconciliationNote).toBe("Verified in Stripe");
+      expect(recJson.receipt.body["note"]).toBeUndefined();
+      const persistedNote = await pool.query<{ reconciliation_note: string | null }>(
+        `SELECT reconciliation_note FROM al_warrants WHERE action_id = $1`,
+        [autoAction.id],
       );
+      expect(persistedNote.rows[0]?.reconciliation_note).toBe("Verified in Stripe");
 
       // Two-organization isolation: Org B cannot read Org A's actions, receipts, or controls
       expect(
@@ -705,7 +727,7 @@ describe.skipIf(!DATABASE_URL)(
       expect(badJson.code).toBe("invalid_canonical_payload");
       expect(badJson.retryable).toBe(false);
 
-      // Side-effect-free dryRun preview + camelCase Connect action name + caller-forced requireApproval
+      // Side-effect-free dryRun preview + camelCase action name + caller-forced requireApproval
       const beforeCount = (await service.verifyOrgReceipts(orgA.orgId)).count;
       const previewRes = await app.request("/v1/actions?dryRun=true", {
         method: "POST",
@@ -730,17 +752,73 @@ describe.skipIf(!DATABASE_URL)(
       // Confirm preview wrote ZERO receipts
       expect((await service.verifyOrgReceipts(orgA.orgId)).count).toBe(beforeCount);
 
-      // Connect camelCase action name accepted cleanly
+      // CamelCase action name accepted cleanly
       const camelRes = await app.request("/v1/actions", {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
         body: JSON.stringify({
-          action: "connect.linear.addComment",
-          target: "issue:ARC-123",
+          action: "linear.issue.addComment",
+          target: "issue:ENG-123",
           input: { body: "Check comment" },
         }),
       });
       expect(camelRes.status).toBe(202);
+      const camelJson = (await camelRes.json()) as {
+        action: { id: string; payloadSha256: string };
+      };
+
+      // Deep-link single-action lookup for Cockpit (?org=...&action=...)
+      const deepLinkRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${camelJson.action.id}`,
+        { headers: { cookie: orgA.cookie } },
+      );
+      expect(deepLinkRes.status).toBe(200);
+      const deepLinkJson = (await deepLinkRes.json()) as { action: { id: string } };
+      expect(deepLinkJson.action.id).toBe(camelJson.action.id);
+
+      // Receipt pagination via afterSeq + limit
+      const pageRes = await app.request("/v1/receipts?afterSeq=1&limit=2", {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(pageRes.status).toBe(200);
+      const pageJson = (await pageRes.json()) as {
+        receipts: Array<{ seq: number }>;
+        verification: { ok: boolean; count: number };
+      };
+      expect(pageJson.receipts.length).toBe(2);
+      expect(pageJson.receipts[0]!.seq).toBe(2);
+      expect(pageJson.verification.ok).toBe(true);
+
+      // Slack Model D fails closed if channel.id is omitted on a Slack-posted card
+      const missingChanSlack = signSlackPayload(SLACK_SECRET, {
+        type: "block_actions",
+        team: { id: "T_ACME_01" },
+        user: { id: "U_OWNER_01" },
+        message: { ts: "1765000000.000100" },
+        actions: [
+          {
+            action_id: "archway_approve",
+            value: JSON.stringify({
+              orgId: orgA.orgId,
+              actionId: camelJson.action.id,
+              payloadSha256: camelJson.action.payloadSha256,
+            }),
+          },
+        ],
+      });
+      const slackNoChanRes = await app.request("/v1/webhooks/slack", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": missingChanSlack.ts,
+          "x-slack-signature": missingChanSlack.sig,
+        },
+        body: missingChanSlack.rawBody,
+      });
+      expect(slackNoChanRes.status).toBe(403);
+      expect(((await slackNoChanRes.json()) as { code: string }).code).toBe(
+        "slack_channel_mismatch",
+      );
 
       // Revoking Agent B's key immediately rejects future requests with 401 and writes api_key.revoked receipt
       const revokeRes = await app.request(`/v1/orgs/${orgA.orgId}/api-keys/${agentB.id}`, {
@@ -753,17 +831,19 @@ describe.skipIf(!DATABASE_URL)(
       });
       expect(afterRevoke.status).toBe(401);
 
-      // SSE feed returns text/event-stream with explicit CORS credentials header for Cockpit EventSource
-      const sseController = new AbortController();
+      // SSE feed returns text/event-stream, clean CORS credentials, zero duplicate Vary, and cleans up listener on reader.cancel()
+      const listenersBefore = service.events.listenerCount(orgA.orgId);
       const sseRes = await app.request(`/v1/orgs/${orgA.orgId}/events`, {
         headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
-        signal: sseController.signal,
       });
       expect(sseRes.status).toBe(200);
       expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
       expect(sseRes.headers.get("access-control-allow-origin")).toBe(COCKPIT_ORIGIN);
       expect(sseRes.headers.get("access-control-allow-credentials")).toBe("true");
-      sseController.abort();
+      expect(sseRes.headers.get("vary")).toBe("Origin");
+      expect(service.events.listenerCount(orgA.orgId)).toBe(listenersBefore + 1);
+      await sseRes.body?.cancel();
+      expect(service.events.listenerCount(orgA.orgId)).toBe(listenersBefore);
 
       // Org A chain remains 100% valid including api_key.created + api_key.revoked
       const finalChain = await service.verifyOrgReceipts(orgA.orgId);

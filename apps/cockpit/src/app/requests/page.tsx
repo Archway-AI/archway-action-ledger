@@ -25,12 +25,39 @@ export default function RequestsPage() {
   const load = useCallback(async () => {
     try {
       setError(null);
+      const search =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const requestedOrg = search?.get("org") || null;
+      const requestedAction = search?.get("action") || null;
+
       const me = await cockpitApi.me();
-      const firstOrg = me.orgs[0]?.id ?? null;
-      setOrgId(firstOrg);
-      if (!firstOrg) return;
-      const res = await cockpitApi.listActions(firstOrg);
-      setActions(res.actions);
+      const targetOrg =
+        (requestedOrg && me.orgs.some((o) => o.id === requestedOrg) ? requestedOrg : null) ??
+        me.orgs[0]?.id ??
+        null;
+      setOrgId(targetOrg);
+      if (!targetOrg) return;
+
+      const [pendingRes, unknownRes] = await Promise.all([
+        cockpitApi.listActions(targetOrg, { status: "pending_approval", limit: 500 }),
+        cockpitApi.listActions(targetOrg, { status: "outcome_unknown", limit: 500 }),
+      ]);
+      const combined = new Map<string, CockpitAction>();
+      for (const a of [...unknownRes.actions, ...pendingRes.actions]) {
+        combined.set(a.id, a);
+      }
+      if (requestedAction && !combined.has(requestedAction)) {
+        try {
+          const single = await cockpitApi.getAction(targetOrg, requestedAction);
+          combined.set(single.action.id, single.action);
+        } catch {
+          // ignore unknown/stale deep-link action IDs
+        }
+      }
+      if (requestedAction && combined.has(requestedAction)) {
+        setExpandedId((prev) => prev ?? requestedAction);
+      }
+      setActions(Array.from(combined.values()));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load queue");
     }
@@ -75,21 +102,31 @@ export default function RequestsPage() {
 
   async function onApprove(a: CockpitAction) {
     if (!orgId) return;
-    await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
-    await load();
+    try {
+      setError(null);
+      await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to approve action");
+    }
   }
 
   async function onSubmitDecline(a: CockpitAction) {
     if (!orgId) return;
-    await cockpitApi.decide(orgId, a.id, {
-      verdict: "decline",
-      payloadSha256: a.payloadSha256,
-      declineReason,
-      note: declineNote || undefined,
-    });
-    setDecliningId(null);
-    setDeclineNote("");
-    await load();
+    try {
+      setError(null);
+      await cockpitApi.decide(orgId, a.id, {
+        verdict: "decline",
+        payloadSha256: a.payloadSha256,
+        declineReason,
+        note: declineNote || undefined,
+      });
+      setDecliningId(null);
+      setDeclineNote("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to decline action");
+    }
   }
 
   async function onReconcile(
@@ -97,14 +134,19 @@ export default function RequestsPage() {
     resolution: "confirmed_succeeded" | "confirmed_failed" | "compensated",
   ) {
     if (!orgId) return;
-    const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
-    const providerRef = reconcileRefs[a.id]?.trim() || undefined;
-    await cockpitApi.reconcile(orgId, a.id, {
-      resolution,
-      note,
-      ...(providerRef ? { providerRef } : {}),
-    });
-    await load();
+    try {
+      setError(null);
+      const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
+      const providerRef = reconcileRefs[a.id]?.trim() || undefined;
+      await cockpitApi.reconcile(orgId, a.id, {
+        resolution,
+        note,
+        ...(providerRef ? { providerRef } : {}),
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reconcile action");
+    }
   }
 
   return (

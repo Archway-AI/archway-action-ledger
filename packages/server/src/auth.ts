@@ -122,11 +122,20 @@ export function createActionLedgerAuth(cfg: AuthConfig) {
     };
   }
 
+  async function signUpEmail(body: {
+    email: string;
+    password: string;
+    name: string;
+  }): Promise<{ user: { id: string } }> {
+    const created = await auth.api.signUpEmail({ body });
+    return { user: { id: created.user.id } };
+  }
+
   return {
-    auth,
-    handler: (req: Request) => auth.handler(req),
+    handler: (req: Request): Promise<Response> => auth.handler(req),
     resolveHuman,
     resolveAgent,
+    signUpEmail,
   };
 }
 

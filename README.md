@@ -20,7 +20,7 @@ Then start Cockpit in another terminal:
 pnpm --filter @archwayai/action-ledger-cockpit dev
 ```
 
-Sign in at `http://localhost:4101/sign-in` with `demo@archway.test` / `demo-password-1234`, or boot the full Docker stack directly:
+Sign in at `http://localhost:4101/sign-in` with `demo@archway.test` / `demo-password-1234`, or boot Postgres + the API server via Docker Compose (then start Cockpit separately as above):
 
 ```bash
 ACTION_LEDGER_BOOTSTRAP_ORG=acme \
@@ -40,12 +40,15 @@ const ledger = createActionLedger({
   apiKey: process.env.ACTION_LEDGER_API_KEY!,
 });
 
+const ticketId = "48291";
+const body = "Internal check from agent";
+
 const out = await ledger.govern(
   {
     action: "gorgias.note.add",
     target: `ticket:${ticketId}`,
     subject: `ticket:${ticketId}`,
-    input: { ticketId, body: "Internal check from agent" },
+    input: { ticketId, body },
     risk: "standard",
   },
   async (warrant) => gorgias.addNote(ticketId, body, { idempotencyKey: warrant.actionId }),
@@ -84,16 +87,17 @@ When policy routes the tool to human approval, `governedTool` pauses without fir
 
 ### Machine Endpoints (`Authorization: Bearer al_...`)
 
-1. `POST /v1/actions` (`actions:write`; `?dryRun=true` with `actions:read` for side-effect-free `ledger.preview()`) — Propose an action (`Idempotency-Key`, optional tighten-only `requireApproval`, camelCase or snake_case dot-namespaced action names). Evaluates active kill switches, policy rules, and UTC daily spend caps under per-org locking. Returns `200` (`approved` + single-use signed `war_v1` warrant), `202` (`pending_approval` + `approvalUrl` + Slack Model D card), or `403` self-explaining refusal `{ code, message, retryable, next_action }`.
+1. `POST /v1/actions` (`actions:write`; `?dryRun=true` with `actions:read` for side-effect-free `ledger.preview()`) — Propose an action (`Idempotency-Key`, optional tighten-only `requireApproval`, camelCase or snake_case dot-namespaced action names). Evaluates active kill switches, policy rules, and UTC daily spend caps under per-org locking. Returns `200` (`approved` + single-use signed `war_v1` warrant), `202` (`pending_approval` + `approvalUrl` + Slack Model D card), `403` denied proposal (`{ action, receipt, replayed }` when policy or kill switch denies), or `403` refusal envelope (`{ code, message, retryable, next_action }` for authz/scope errors such as `insufficient_scope`).
 2. `POST /v1/warrants/verify` (`actions:read`) — Pre-flight warrant, action status, and kill-switch check (called by the SDK or a downstream gateway/proxy right before firing an external side effect).
 3. `POST /v1/actions/:id/complete` (`actions:write`) — Atomically consumes the single-use warrant (enforcing live expiry, agent binding, and kill switches) and seals `succeeded | failed | unknown` onto the hash-chained receipt ledger. Uncompleted expired warrants automatically transition to `outcome_unknown` for human reconciliation.
-4. `GET /v1/actions/:id` (`actions:read`) & `GET /v1/receipts` (`receipts:read`) — Poll action state/warrant and export PII-free hash-chained receipts verifiable offline (`action-ledger verify-receipt receipts.json`).
+4. `GET /v1/actions/:id` (`actions:read`) & `GET /v1/receipts` (`receipts:read`; supports `?afterSeq=&limit=` and `?actionId=`) — Poll action state/warrant and export the complete PII-free hash-chained receipt log verifiable offline (`npx @archwayai/action-ledger verify-receipt receipts.json`).
 
 ### Human & Courier Surfaces (Agents Explicitly Refused `403 agent_not_allowed`)
 
+- `GET /v1/orgs/:orgId/actions` & `GET /v1/orgs/:orgId/actions/:id` — List actions and fetch deep-linked approval items (`?org=&action=`).
 - `POST /v1/orgs/:orgId/actions/:id/decide` — Cookie-authenticated Better Auth human session + strict trusted `Origin` & `Content-Type: application/json` CSRF enforcement; binds exact `payloadSha256`.
-- `POST /v1/orgs/:orgId/actions/:id/reconcile` — Human reconciliation of `outcome_unknown` actions (`confirmed_succeeded | confirmed_failed | compensated`).
-- `PUT /v1/orgs/:orgId/policy`, `POST/DELETE /v1/orgs/:orgId/kill-switches`, `POST/DELETE /v1/orgs/:orgId/api-keys`, `GET /v1/orgs/:orgId/brief`, `GET /v1/orgs/:orgId/events` (live SSE).
+- `POST /v1/orgs/:orgId/actions/:id/reconcile` — Human reconciliation of `outcome_unknown` actions (`confirmed_succeeded | confirmed_failed | compensated`), storing operational notes on `al_warrants` outside immutable `al_receipts`.
+- `PUT /v1/orgs/:orgId/policy`, `POST /v1/orgs/:orgId/kill-switches`, `DELETE /v1/orgs/:orgId/kill-switches/:switchId`, `POST /v1/orgs/:orgId/api-keys`, `DELETE /v1/orgs/:orgId/api-keys/:keyId`, `GET /v1/orgs/:orgId/brief`, `GET /v1/orgs/:orgId/receipts` (`?afterSeq=&limit=`), `GET /v1/orgs/:orgId/events` (live SSE with 25s keep-alive).
 - `POST /v1/webhooks/slack` — Slack Model D verdict courier (paste-ready manifest in [`docs/slack-app-manifest.yaml`](docs/slack-app-manifest.yaml); raw-body HMAC-SHA256, 300s replay window, workspace `team_id` + channel/message binding, server-side `al_members.slack_user_id` allowlist, escaped `mrkdwn`, `chat.update` card freezing).
 
 ## Integration Patterns
@@ -112,24 +116,24 @@ Archway Action Ledger is a pure **hook-in governance & receipt spine**. Consumin
 
 Copy [`.env.example`](.env.example) and set `DATABASE_URL`, `ACTION_LEDGER_AUTH_SECRET`, and `ACTION_LEDGER_WARRANT_SECRET` (32+ bytes each via `openssl rand -hex 32`):
 
-- **Database (Neon / Managed Postgres 17):** Run `@archwayai/action-ledger-server` once — `0001_init.sql` applies idempotently on startup with strictly fail-closed `FORCE ROW LEVEL SECURITY` and `UPDATE`/`DELETE`/`TRUNCATE`-blocked `al_receipts`. For production least-privilege, connect the app using a `NOSUPERUSER NOBYPASSRLS` role granted table DML and `EXECUTE` on the 4 `al_lookup_*` / `al_list_*` functions.
-- **API (`@archwayai/action-ledger-server`):** Deploy `packages/server/Dockerfile` to Fly.io, Railway, Render, or any container host (`PORT=4100`, `ACTION_LEDGER_ORIGIN=https://api.example.com`, `COCKPIT_ORIGIN=https://cockpit.example.com`).
+- **Database (Neon / Managed Postgres 17):** Apply `0001_init.sql` once using a `BYPASSRLS` (or superuser) migration owner role (`ACTION_LEDGER_MIGRATE_ONLY=1 npx @archwayai/action-ledger-server`) — `0001_init.sql` enables strictly fail-closed `FORCE ROW LEVEL SECURITY` and `UPDATE`/`DELETE`/`TRUNCATE`-blocked `al_receipts`. Because `FORCE RLS` applies even to table owners, the 4 `SECURITY DEFINER` auth lookup functions (`al_lookup_*` / `al_list_*`) must remain owned by that `BYPASSRLS` migration role. Connect the running server using a least-privilege `NOSUPERUSER NOBYPASSRLS` application role granted table DML and `EXECUTE` on those 4 functions, with `ACTION_LEDGER_SKIP_MIGRATIONS=1`.
+- **API (`@archwayai/action-ledger-server`):** Deploy `packages/server/Dockerfile` (runs non-root as `node`) to Fly.io, Railway, Render, or any container host (`PORT=4100`, `ACTION_LEDGER_ORIGIN=https://api.example.com`, `COCKPIT_ORIGIN=https://cockpit.example.com`). Host API and Cockpit under the same parent site so `SameSite=Lax` session cookies and `Sec-Fetch-Site: same-site` CSRF checks work cleanly.
 - **Cockpit (`apps/cockpit`):** Deploy directly to Vercel with Root Directory `apps/cockpit` and `NEXT_PUBLIC_ACTION_LEDGER_URL=https://api.example.com`.
 
 ## Offline Receipt Verification
 
 ```bash
-action-ledger receipts > receipts.json
-action-ledger verify-receipt receipts.json
+npx @archwayai/action-ledger receipts > receipts.json
+npx @archwayai/action-ledger verify-receipt receipts.json
 ```
 
 Zero database or network access required — verifies `orgId`, gapless `seq`, `prevHash` linkage, `bodyDigest`, and envelope `hash` (including receipt `id`) using `@archwayai/action-ledger-core`.
 
 ## Engineering & Budget Gates
 
-Run the exact CI suite locally:
+Run the exact CI suite locally (use a **disposable** database whose name ends in `_test` or `-test` for `TEST_DATABASE_URL`, as the integration suite truncates tables during setup):
 
 ```bash
 pnpm verify
-DATABASE_URL=postgres://... pnpm test:pg
+TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test pnpm test:pg
 ```

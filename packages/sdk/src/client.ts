@@ -151,7 +151,16 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
             : "Verify ACTION_LEDGER_URL points to the Action Ledger API.",
       });
     }
-    if (res.status >= 400 && !(method === "POST" && path === "/v1/actions" && res.status === 403)) {
+    const isDeniedActionProposal =
+      method === "POST" &&
+      path === "/v1/actions" &&
+      res.status === 403 &&
+      typeof (json as { action?: { id?: unknown; status?: unknown } })?.action === "object" &&
+      (json as { action?: { id?: unknown; status?: unknown } })?.action !== null &&
+      typeof (json as { action?: { id?: unknown; status?: unknown } }).action?.id === "string" &&
+      (json as { action?: { id?: unknown; status?: unknown } }).action?.status === "denied";
+
+    if (res.status >= 400 && !isDeniedActionProposal) {
       const ref = json as RefusalEnvelope;
       throw new ActionLedgerRefusalError(res.status, {
         code: ref?.code ?? `http_${res.status}`,
@@ -216,16 +225,54 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     return data;
   }
 
-  async function listReceipts(actionId?: string): Promise<{
+  async function listReceipts(
+    arg?:
+      string | { readonly actionId?: string; readonly afterSeq?: number; readonly limit?: number },
+  ): Promise<{
     receipts: ReceiptRecord[];
     verification: ChainVerificationResult;
   }> {
-    const qs = actionId ? `?actionId=${encodeURIComponent(actionId)}` : "";
+    const optsObj = typeof arg === "string" ? { actionId: arg } : (arg ?? {});
+    const params = new URLSearchParams();
+    if (optsObj.actionId) params.set("actionId", optsObj.actionId);
+    if (optsObj.afterSeq !== undefined) params.set("afterSeq", String(optsObj.afterSeq));
+    if (optsObj.limit !== undefined) params.set("limit", String(optsObj.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
     const { data } = await request<{
       receipts: ReceiptRecord[];
       verification: ChainVerificationResult;
     }>("GET", `/v1/receipts${qs}`);
     return data;
+  }
+
+  /** Paginates through the organization's entire receipt chain without silently truncating at 200. */
+  async function exportAllReceipts(pageSize = 500): Promise<{
+    receipts: ReceiptRecord[];
+    verification: ChainVerificationResult;
+  }> {
+    const all: ReceiptRecord[] = [];
+    let afterSeq = 0;
+    let verification: ChainVerificationResult | null = null;
+    while (true) {
+      const page = await listReceipts({ afterSeq, limit: pageSize });
+      verification = page.verification;
+      if (page.receipts.length === 0) break;
+      all.push(...page.receipts);
+      const lastSeq = page.receipts[page.receipts.length - 1]!.seq;
+      if (lastSeq <= afterSeq || all.length >= verification.count) break;
+      afterSeq = lastSeq;
+    }
+    return {
+      receipts: all,
+      verification: verification ?? {
+        ok: true,
+        count: 0,
+        orgId: null,
+        headSeq: 0,
+        headHash: "0".repeat(64),
+        errors: [],
+      },
+    };
   }
 
   /**
@@ -303,14 +350,31 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       });
     } catch (err) {
       const errorCode = err instanceof Error ? err.name : "execution_error";
+      const causeCode =
+        err instanceof Error &&
+        err.cause &&
+        typeof err.cause === "object" &&
+        "code" in err.cause &&
+        typeof (err.cause as { code?: unknown }).code === "string"
+          ? (err.cause as { code: string }).code
+          : "";
       const isAmbiguous =
-        err instanceof Error && /timeout|abort|network|econnreset|socket/i.test(err.message);
-      await complete(action.id, {
-        warrant,
-        outcome: isAmbiguous ? "unknown" : "failed",
-        errorCode,
-        summary: err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400),
-      });
+        !(err instanceof Error) ||
+        /timeout|abort/i.test(err.name) ||
+        /timeout|timed out|abort|network|fetch failed|econnreset|etimedout|socket|hang up/i.test(
+          err.message,
+        ) ||
+        /^(ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|ECONNREFUSED|UND_ERR_)/i.test(causeCode);
+      try {
+        await complete(action.id, {
+          warrant,
+          outcome: isAmbiguous ? "unknown" : "failed",
+          errorCode,
+          summary: err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400),
+        });
+      } catch {
+        // Preserve the original provider error; uncompleted warrant auto-transitions to outcome_unknown on expiry.
+      }
       throw err;
     }
 
@@ -336,6 +400,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     verifyWarrant,
     complete,
     listReceipts,
+    exportAllReceipts,
     govern,
   };
 }

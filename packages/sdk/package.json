@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/action-ledger",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "5-line hook-in SDK (`ledger.govern`), Vercel AI SDK / eve `governedTool`, stateless MCP server, and `action-ledger` CLI for Archway Action Ledger.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",
@@ -31,7 +31,9 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "main": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

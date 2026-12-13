@@ -19,6 +19,6 @@ commit without a trailer sign-off, merge commits included.
 - Node 24 LTS (`.node-version`) and pnpm 10 (`packageManager` in `package.json`).
 - Run the exact CI suite locally:
   `pnpm install --frozen-lockfile && pnpm budget:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test`
-- Run real Postgres 17 integration tests:
-  `DATABASE_URL=postgres://... pnpm test:pg`
+- Run real Postgres 17 integration tests against a **disposable** `*_test` database:
+  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test pnpm test:pg`
 - Public OSS only: Apache-2.0 license, public `@archwayai/*` scope, zero private dependencies.

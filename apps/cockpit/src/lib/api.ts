@@ -114,8 +114,19 @@ export const cockpitApi = {
       method: "POST",
       body: JSON.stringify({}),
     }),
-  listActions: (orgId: string) =>
-    apiFetch<{ actions: CockpitAction[] }>(`/v1/orgs/${encodeURIComponent(orgId)}/actions`),
+  listActions: (orgId: string, opts?: { status?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.status) params.set("status", opts.status);
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<{ actions: CockpitAction[] }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/actions${qs}`,
+    );
+  },
+  getAction: (orgId: string, actionId: string) =>
+    apiFetch<{ action: CockpitAction; receipts: CockpitReceipt[] }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}`,
+    ),
   decide: (
     orgId: string,
     actionId: string,
@@ -143,11 +154,16 @@ export const cockpitApi = {
       `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}/reconcile`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
-  listReceipts: (orgId: string) =>
-    apiFetch<{
+  listReceipts: (orgId: string, opts?: { afterSeq?: number; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.afterSeq !== undefined) params.set("afterSeq", String(opts.afterSeq));
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<{
       receipts: CockpitReceipt[];
       verification: { ok: boolean; count: number; headSeq: number; headHash: string };
-    }>(`/v1/orgs/${encodeURIComponent(orgId)}/receipts`),
+    }>(`/v1/orgs/${encodeURIComponent(orgId)}/receipts${qs}`);
+  },
   getControls: (orgId: string) =>
     apiFetch<ControlsResponse>(`/v1/orgs/${encodeURIComponent(orgId)}/controls`),
   updatePolicy: (orgId: string, rules: ControlsResponse["policy"]["rules"]) =>

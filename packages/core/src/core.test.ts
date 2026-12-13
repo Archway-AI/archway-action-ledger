@@ -379,4 +379,48 @@ describe("@archwayai/action-ledger-core", () => {
       }).nextRung,
     ).toBe("auto_demoted");
   });
+
+  it("matches independently computed golden v1 digest, warrant, and receipt vectors", () => {
+    const payloadDigest = canonicalDigest(DIGEST_DOMAINS.actionPayload, {
+      ticket: 42,
+      action: "gorgias.note.add",
+    });
+    expect(payloadDigest).toBe("1218b95455fc689f25a2ce424d3bc93488aec3e1739e71bc2db024f4e7c172af");
+
+    const warrant = signWarrant(
+      {
+        warrantId: "war_01test00000000000000000000",
+        actionId: "act_01test00000000000000000000",
+        orgId: "org_01",
+        agentId: "agt_01",
+        action: "gorgias.note.add",
+        payloadSha256: payloadDigest,
+        issuedAt: "2026-12-13T12:00:00.000Z",
+        expiresAt: "2026-12-13T12:15:00.000Z",
+      },
+      "golden-vector-secret-at-least-32-bytes!!",
+    );
+    expect(warrant).toBe(
+      "war_v1.eyJhY3Rpb24iOiJnb3JnaWFzLm5vdGUuYWRkIiwiYWN0aW9uSWQiOiJhY3RfMDF0ZXN0MDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJhZ2VudElkIjoiYWd0XzAxIiwiZXhwaXJlc0F0IjoiMjAyNi0xMi0xM1QxMjoxNTowMC4wMDBaIiwiaXNzdWVkQXQiOiIyMDI2LTEyLTEzVDEyOjAwOjAwLjAwMFoiLCJvcmdJZCI6Im9yZ18wMSIsInBheWxvYWRTaGEyNTYiOiIxMjE4Yjk1NDU1ZmM2ODlmMjVhMmNlNDI0ZDNiYzkzNDg4YWVjM2UxNzM5ZTcxYmMyZGIwMjRmNGU3YzE3MmFmIiwid2FycmFudElkIjoid2FyXzAxdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0.eYtLqVhMG5uYQxV2GakSlvWWNZZNYlzms4x_8zCCRrA",
+    );
+
+    const receipt = buildReceipt({
+      id: "rcpt_01test00000000000000000000",
+      orgId: "org_01",
+      seq: 1,
+      verb: "action.proposed",
+      actionId: "act_01test00000000000000000000",
+      actorType: "agent",
+      actorId: "agt_01",
+      payloadSha256: payloadDigest,
+      subjectRef: null,
+      body: { action: "gorgias.note.add" },
+      createdAt: "2026-12-13T12:00:00.000Z",
+      prevHash: GENESIS_PREV_HASH,
+    });
+    expect(receipt.bodyDigest).toBe(
+      "83913e165af803dc47e52c4c6103169660fac68d10baf613321b3e0b5005ebdb",
+    );
+    expect(receipt.hash).toBe("7bc9f0f191c7c891d61ebd773e6801b8257e32f4357bfeb4d2f79ba3a4c28282");
+  });
 });
