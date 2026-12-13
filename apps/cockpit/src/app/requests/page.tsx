@@ -18,6 +18,7 @@ export default function RequestsPage() {
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState<DeclineReasonCode>("missing_business_rule");
   const [declineNote, setDeclineNote] = useState("");
+  const [focusedAction, setFocusedAction] = useState<CockpitAction | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [reconcileNotes, setReconcileNotes] = useState<Record<string, string>>({});
   const [reconcileRefs, setReconcileRefs] = useState<Record<string, string>>({});
@@ -49,10 +50,12 @@ export default function RequestsPage() {
       if (requestedAction && !combined.has(requestedAction)) {
         try {
           const single = await cockpitApi.getAction(targetOrg, requestedAction);
-          combined.set(single.action.id, single.action);
+          setFocusedAction(single.action);
         } catch {
-          // ignore unknown/stale deep-link action IDs
+          setFocusedAction(null);
         }
+      } else {
+        setFocusedAction(null);
       }
       if (requestedAction && combined.has(requestedAction)) {
         setExpandedId((prev) => prev ?? requestedAction);
@@ -176,6 +179,33 @@ export default function RequestsPage() {
             .
           </CardContent>
         </Card>
+      ) : null}
+
+      {focusedAction ? (
+        <section aria-label="Focused action" className="flex flex-col gap-3">
+          <h2 className="text-xs font-semibold tracking-wider text-ds-muted uppercase">
+            Linked action (already resolved)
+          </h2>
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-base">
+                  {focusedAction.summary ?? focusedAction.action}
+                </CardTitle>
+                <Badge tone="neutral">{focusedAction.status}</Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2 text-sm text-ds-muted">
+              <p>
+                Target <span className="aui-mono">{focusedAction.target}</span> · Agent{" "}
+                <span className="aui-mono">{focusedAction.agentName ?? focusedAction.agentId}</span>
+              </p>
+              <a href="/ledger" className="text-xs underline">
+                Inspect full receipt chain in Ledger →
+              </a>
+            </CardContent>
+          </Card>
+        </section>
       ) : null}
 
       {unknownOutcomes.length > 0 ? (

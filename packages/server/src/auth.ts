@@ -46,16 +46,23 @@ export function generateApiKeyToken(env: "live" | "dev" = "live"): {
   };
 }
 
+function normalizeOrigin(raw: string): string {
+  return new URL(raw).origin;
+}
+
 export function createActionLedgerAuth(cfg: AuthConfig) {
   if (Buffer.byteLength(cfg.secret, "utf8") < 32) {
     throw new RangeError("ACTION_LEDGER_AUTH_SECRET must be at least 32 UTF-8 bytes");
   }
-  const origins = Array.from(new Set([cfg.origin, ...(cfg.trustedOrigins ?? [])]));
-  const isHttps = cfg.origin.startsWith("https://");
+  const baseOrigin = normalizeOrigin(cfg.origin);
+  const origins = Array.from(
+    new Set([baseOrigin, ...(cfg.trustedOrigins ?? []).map((o) => normalizeOrigin(o))]),
+  );
+  const isHttps = baseOrigin.startsWith("https://");
 
   const auth = betterAuth({
     appName: "Archway Action Ledger",
-    baseURL: cfg.origin,
+    baseURL: baseOrigin,
     basePath: "/api/auth",
     secret: cfg.secret,
     database: cfg.pool,

@@ -1220,7 +1220,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     actionId: string,
     input: ReconcileActionInput,
-  ): Promise<{ action: ActionView; receipt: ReceiptRecord }> {
+  ): Promise<{ action: ActionView; receipt: ReceiptRecord; reconciliationNote: string | null }> {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);

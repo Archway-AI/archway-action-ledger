@@ -118,11 +118,19 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
         });
       } else if (name === "action_ledger_receipts") {
         const actionId = args["actionId"] ? String(args["actionId"]) : undefined;
-        const res = await ledger.listReceipts(actionId);
-        const offlineVerified = actionId
-          ? res.receipts.every((r) => verifyReceiptRecord(r).ok)
-          : verifyReceiptChain(res.receipts).ok;
-        data = { ...res, offlineVerified };
+        if (actionId) {
+          const res = await ledger.listReceipts(actionId);
+          const offlineVerified = res.receipts.every((r) => verifyReceiptRecord(r).ok);
+          data = { ...res, offlineVerified };
+        } else {
+          const res = await ledger.exportAllReceipts();
+          const chain = verifyReceiptChain(res.receipts);
+          const offlineVerified =
+            chain.ok &&
+            res.receipts.length === res.verification.count &&
+            chain.headHash === res.verification.headHash;
+          data = { ...res, offlineVerified };
+        }
       } else {
         return {
           jsonrpc: "2.0",

@@ -378,7 +378,23 @@ describe("@archwayai/action-ledger", () => {
         },
       ),
     ).rejects.toThrow(/fetch failed/);
-    expect(ambiguousOutcomes).toEqual(["unknown", "unknown"]);
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw Object.assign(new Error("write closed"), { code: "EPIPE" });
+        },
+      ),
+    ).rejects.toThrow(/write closed/);
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw Object.assign(new Error("gateway error"), { status: 504 });
+        },
+      ),
+    ).rejects.toThrow(/gateway error/);
+    expect(ambiguousOutcomes).toEqual(["unknown", "unknown", "unknown", "unknown"]);
 
     // exportAllReceipts() paginates across multiple pages via afterSeq without truncating
     const pagesFetch: typeof fetch = vi.fn(async (input) => {

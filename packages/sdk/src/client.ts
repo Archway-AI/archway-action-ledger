@@ -350,6 +350,12 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       });
     } catch (err) {
       const errorCode = err instanceof Error ? err.name : "execution_error";
+      const directCode =
+        err instanceof Error &&
+        "code" in err &&
+        typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : "";
       const causeCode =
         err instanceof Error &&
         err.cause &&
@@ -358,13 +364,29 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
         typeof (err.cause as { code?: unknown }).code === "string"
           ? (err.cause as { code: string }).code
           : "";
+      const httpStatus =
+        err instanceof Error &&
+        "status" in err &&
+        typeof (err as { status?: unknown }).status === "number"
+          ? (err as { status: number }).status
+          : err instanceof Error &&
+              "statusCode" in err &&
+              typeof (err as { statusCode?: unknown }).statusCode === "number"
+            ? (err as { statusCode: number }).statusCode
+            : null;
+      const transportCodeRe =
+        /^(ECONNRESET|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|ECONNREFUSED|UND_ERR_)/i;
       const isAmbiguous =
         !(err instanceof Error) ||
         /timeout|abort/i.test(err.name) ||
         /timeout|timed out|abort|network|fetch failed|econnreset|etimedout|socket|hang up/i.test(
           err.message,
         ) ||
-        /^(ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|ECONNREFUSED|UND_ERR_)/i.test(causeCode);
+        transportCodeRe.test(directCode) ||
+        transportCodeRe.test(causeCode) ||
+        httpStatus === 502 ||
+        httpStatus === 503 ||
+        httpStatus === 504;
       try {
         await complete(action.id, {
           warrant,

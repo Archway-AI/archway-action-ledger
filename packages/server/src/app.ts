@@ -44,6 +44,28 @@ const VerifyWarrantSchema = z.object({
   warrant: z.string().min(16),
 });
 
+function parseNonNegIntQuery(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new ServiceError(400, {
+      code: "validation_error",
+      message: `Query parameter '${name}' must be a non-negative integer.`,
+      retryable: false,
+      next_action: `Pass a valid non-negative integer for '${name}'.`,
+    });
+  }
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(n)) {
+    throw new ServiceError(400, {
+      code: "validation_error",
+      message: `Query parameter '${name}' is out of range.`,
+      retryable: false,
+      next_action: `Pass a safe integer for '${name}'.`,
+    });
+  }
+  return n;
+}
+
 function refusal(c: Context, status: number, env: RefusalEnvelope) {
   return c.json(env, status as 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500);
 }
@@ -311,28 +333,6 @@ export function createApp(opts: AppOptions) {
     const out = await opts.service.verifyWarrantPreFlight(agent, body.warrant);
     return c.json(out);
   });
-
-  function parseNonNegIntQuery(raw: string | undefined, name: string): number | undefined {
-    if (raw === undefined || raw === "") return undefined;
-    if (!/^\d+$/.test(raw)) {
-      throw new ServiceError(400, {
-        code: "validation_error",
-        message: `Query parameter '${name}' must be a non-negative integer.`,
-        retryable: false,
-        next_action: `Pass a valid non-negative integer for '${name}'.`,
-      });
-    }
-    const n = Number.parseInt(raw, 10);
-    if (!Number.isSafeInteger(n)) {
-      throw new ServiceError(400, {
-        code: "validation_error",
-        message: `Query parameter '${name}' is out of range.`,
-        retryable: false,
-        next_action: `Pass a safe integer for '${name}'.`,
-      });
-    }
-    return n;
-  }
 
   app.get("/v1/receipts", async (c) => {
     const agent = await requireAgent(c, "receipts:read");

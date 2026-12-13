@@ -45,9 +45,9 @@ describe.skipIf(!TEST_DATABASE_URL)(
     let fakeNow = new Date("2026-12-12T18:00:00.000Z");
     const auth = createActionLedgerAuth({
       pool,
-      origin: "http://localhost:4100",
+      origin: "http://localhost:4100/",
       secret: AUTH_SECRET,
-      trustedOrigins: ["http://localhost:4100", "http://localhost:4101"],
+      trustedOrigins: ["http://localhost:4100/", "http://localhost:4101/"],
     });
     const service = createActionLedgerService({
       pool,
@@ -72,7 +72,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
     async function signIn(email: string, password: string): Promise<string> {
       const res = await app.request("/api/auth/sign-in/email", {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "http://localhost:4100" },
+        headers: { "content-type": "application/json", origin: COCKPIT_ORIGIN },
         body: JSON.stringify({ email, password }),
       });
       expect(res.status).toBe(200);
