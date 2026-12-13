@@ -12,7 +12,7 @@ describe("apps/cockpit invariants", () => {
     };
     expect(pkg.dependencies["@archwayai/ui"]).toMatch(/^\^0\.2\./);
     expect(pkg.dependencies["@base-ui/react"]).toBeUndefined();
-    expect(pkg.dependencies["@archway-ai/docs-ui"]).toBeUndefined();
+    expect(Object.keys(pkg.dependencies).some((dep) => dep.startsWith("@archway-ai/"))).toBe(false);
   });
 
   it("keeps Executive Brief strictly read-only with zero approval buttons", () => {

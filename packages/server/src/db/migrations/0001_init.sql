@@ -172,10 +172,12 @@ CREATE TABLE IF NOT EXISTS al_warrants (
   provider_ref TEXT,
   error_code TEXT,
   summary TEXT,
+  reconciliation_note TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (org_id, action_id),
   FOREIGN KEY (org_id, action_id) REFERENCES al_actions(org_id, id) ON DELETE CASCADE
 );
+ALTER TABLE al_warrants ADD COLUMN IF NOT EXISTS reconciliation_note TEXT;
 CREATE INDEX IF NOT EXISTS ix_al_warrants_open
   ON al_warrants (expires_at) WHERE consumed_at IS NULL;
 

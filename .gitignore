@@ -3,26 +3,14 @@ dist
 .turbo
 *.tsbuildinfo
 .DS_Store
-_reviews/
-# framework build output
 .next/
 next-env.d.ts
 coverage/
 .vercel/
-storybook-static/
-# build/ and out/ only at a package root: a nested src/build/ or src/out/ is source (committed, scanned)
 /apps/*/build/
 /packages/*/build/
-/packages/adapters/*/build/
-/modules/*/build/
 /apps/*/out/
 /packages/*/out/
-/packages/adapters/*/out/
-/modules/*/out/
-# scratch package copies made by packages/contracts/test/contracts-check.test.ts
-.contracts-check-test-*/
-# local dev (pnpm run setup): generated logins and the brew fallback cluster
+.env
 .env.local
-# pnpm bootstrap --existing-server --database archway_test_<name> (localdev)
-.env.archway_test_*
-.dev-pg/
+!.env.example

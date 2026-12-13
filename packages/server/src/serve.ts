@@ -8,7 +8,7 @@ export interface HttpServerHandle {
   close(): Promise<void>;
 }
 
-function toRequest(req: IncomingMessage, host: string): Request {
+function toRequest(req: IncomingMessage, host: string, signal: AbortSignal): Request {
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(", ") : v);
@@ -18,6 +18,7 @@ function toRequest(req: IncomingMessage, host: string): Request {
   return new Request(`http://${host}${req.url ?? "/"}`, {
     method,
     headers,
+    signal,
     ...(hasBody
       ? { body: Readable.toWeb(req) as unknown as ReadableStream, duplex: "half" as const }
       : {}),
@@ -41,20 +42,33 @@ export async function serveHttp(
   const host = opts.host ?? "127.0.0.1";
   const server: Server = createServer((req, res) => {
     void (async () => {
+      const abortController = new AbortController();
+      const abort = () => {
+        if (!abortController.signal.aborted) abortController.abort();
+      };
+      req.once("aborted", abort);
+      res.once("close", abort);
       try {
-        const webReq = toRequest(req, req.headers.host ?? host);
+        const webReq = toRequest(req, req.headers.host ?? host, abortController.signal);
         const out = await app.fetch(webReq);
         const ct = out.headers.get("content-type") ?? "";
         res.writeHead(out.status, nodeHeaders(out.headers));
         if (ct.includes("text/event-stream") && out.body) {
           const reader = out.body.getReader();
-          req.on("close", () => {
-            void reader.cancel();
-          });
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            res.write(value);
+          const cancelReader = () => {
+            abort();
+            void reader.cancel().catch(() => undefined);
+          };
+          req.once("close", cancelReader);
+          res.once("close", cancelReader);
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              res.write(value);
+            }
+          } finally {
+            reader.releaseLock();
           }
           res.end();
         } else {

@@ -43,33 +43,45 @@ export default function ControlsPage() {
 
   async function engageOrgStop() {
     if (!orgId) return;
-    await cockpitApi.engageSwitch(orgId, {
-      scope: "org",
-      reason: switchReason.trim() || "Emergency stop from Cockpit",
-    });
-    setSwitchReason("");
-    setMessage("Org kill switch ENGAGED (receipted). All agent actions blocked.");
-    await load();
+    try {
+      await cockpitApi.engageSwitch(orgId, {
+        scope: "org",
+        reason: switchReason.trim() || "Emergency stop from Cockpit",
+      });
+      setSwitchReason("");
+      setMessage("Org kill switch ENGAGED (receipted). All agent actions blocked.");
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Failed to engage kill switch");
+    }
   }
 
   async function releaseStop(switchId: string) {
     if (!orgId) return;
-    await cockpitApi.releaseSwitch(orgId, switchId);
-    setMessage("Kill switch released (receipted).");
-    await load();
+    try {
+      await cockpitApi.releaseSwitch(orgId, switchId);
+      setMessage("Kill switch released (receipted).");
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Failed to release kill switch");
+    }
   }
 
   async function mintKey() {
     if (!orgId || !newKeyName.trim()) return;
-    const res = await cockpitApi.createApiKey(orgId, {
-      name: newKeyName.trim(),
-      agentId: newAgentId.trim() || "agt_default",
-      env: newKeyEnv,
-    });
-    setMintedKey(res.rawKey);
-    setNewKeyName("");
-    setMessage(`API key '${res.prefix}…' created (receipted).`);
-    await load();
+    try {
+      const res = await cockpitApi.createApiKey(orgId, {
+        name: newKeyName.trim(),
+        agentId: newAgentId.trim() || "agt_default",
+        env: newKeyEnv,
+      });
+      setMintedKey(res.rawKey);
+      setNewKeyName("");
+      setMessage(`API key '${res.prefix}…' created (receipted).`);
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Failed to create API key");
+    }
   }
 
   async function revokeKey(keyId: string) {

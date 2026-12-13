@@ -271,7 +271,7 @@ describe("@archwayai/action-ledger", () => {
     });
     await expect(
       ledgerErr.propose({
-        action: "connect.linear.addComment",
+        action: "linear.issue.addComment",
         target: "issue:1",
         risk: "low",
         input: {},
@@ -280,6 +280,157 @@ describe("@archwayai/action-ledger", () => {
       status: 502,
       refusal: { code: "upstream_non_json", retryable: true },
     });
+
+    // Ordinary HTTP 403 refusals (e.g. insufficient_scope) throw ActionLedgerRefusalError, never TypeError
+    const forbiddenFetch: typeof fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: "insufficient_scope",
+            message: "API key lacks required scope 'actions:write'.",
+            retryable: false,
+            next_action: "Mint an API key with actions:write.",
+          }),
+          { status: 403 },
+        ),
+    ) as unknown as typeof fetch;
+    const ledger403 = createActionLedger({
+      url: "http://localhost:4100",
+      apiKey: "al_dev_test",
+      fetch: forbiddenFetch,
+    });
+    await expect(
+      ledger403.govern(
+        { action: "linear.issue.addComment", target: "issue:1", risk: "low", input: {} },
+        async () => ({ ok: true }),
+      ),
+    ).rejects.toMatchObject({
+      name: "ActionLedgerRefusalError",
+      status: 403,
+      refusal: { code: "insufficient_scope" },
+    });
+
+    // TimeoutError and Node fetch-failed (cause.code=ECONNRESET) both classify as outcome='unknown'
+    const ambiguousOutcomes: string[] = [];
+    const ambFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/actions")) {
+        return new Response(
+          JSON.stringify({
+            action: {
+              id: "act_amb",
+              orgId: "org_1",
+              action: "gorgias.note.add",
+              target: "ticket:100",
+              payloadSha256: "a".repeat(64),
+              subjectRef: null,
+              risk: "standard",
+              status: "approved",
+              policyReason: "policy_auto_allowed",
+              approvalUrl: "http://localhost:4101/requests?action=act_amb",
+              expiresAt: "2026-12-12T20:00:00.000Z",
+            },
+            warrant: "war_v1.payload.sig",
+            receipt: { id: "rcpt_1", seq: 1, hash: "b".repeat(64) },
+            replayed: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/warrants/verify")) {
+        return new Response(JSON.stringify({ ok: true, actionId: "act_amb", warrantId: "war_1" }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/v1/actions/act_amb/complete")) {
+        ambiguousOutcomes.push((JSON.parse(String(init?.body)) as { outcome: string }).outcome);
+        return new Response(
+          JSON.stringify({
+            action: { id: "act_amb", status: "outcome_unknown" },
+            receipt: { id: "rcpt_2" },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+    const ledgerAmb = createActionLedger({
+      url: "http://localhost:4100",
+      apiKey: "al_dev_test",
+      fetch: ambFetch,
+    });
+    const timeoutErr = new Error("The operation timed out");
+    timeoutErr.name = "TimeoutError";
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw timeoutErr;
+        },
+      ),
+    ).rejects.toThrow(/The operation timed out/);
+    const fetchFailedErr = new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw fetchFailedErr;
+        },
+      ),
+    ).rejects.toThrow(/fetch failed/);
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw Object.assign(new Error("write closed"), { code: "EPIPE" });
+        },
+      ),
+    ).rejects.toThrow(/write closed/);
+    await expect(
+      ledgerAmb.govern(
+        { action: "gorgias.note.add", target: "ticket:100", risk: "standard", input: {} },
+        async () => {
+          throw Object.assign(new Error("gateway error"), { status: 504 });
+        },
+      ),
+    ).rejects.toThrow(/gateway error/);
+    expect(ambiguousOutcomes).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+
+    // exportAllReceipts() paginates across multiple pages via afterSeq without truncating
+    const pagesFetch: typeof fetch = vi.fn(async (input) => {
+      const u = new URL(String(input));
+      const afterSeq = Number(u.searchParams.get("afterSeq") ?? "0");
+      const pageReceipts =
+        afterSeq === 0
+          ? [
+              { id: "rcpt_1", seq: 1, hash: "a".repeat(64) },
+              { id: "rcpt_2", seq: 2, hash: "b".repeat(64) },
+            ]
+          : afterSeq === 2
+            ? [{ id: "rcpt_3", seq: 3, hash: "c".repeat(64) }]
+            : [];
+      return new Response(
+        JSON.stringify({
+          receipts: pageReceipts,
+          verification: {
+            ok: true,
+            count: 3,
+            orgId: "org_1",
+            headSeq: 3,
+            headHash: "c".repeat(64),
+            errors: [],
+          },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const ledgerPages = createActionLedger({
+      url: "http://localhost:4100",
+      apiKey: "al_dev_test",
+      fetch: pagesFetch,
+    });
+    const exported = await ledgerPages.exportAllReceipts(2);
+    expect(exported.receipts.map((r) => r.seq)).toEqual([1, 2, 3]);
 
     const previewFetch: typeof fetch = vi.fn(async (input) => {
       expect(String(input)).toContain("/v1/actions?dryRun=true");
@@ -303,7 +454,7 @@ describe("@archwayai/action-ledger", () => {
       fetch: previewFetch,
     });
     const prev = await ledgerOk.preview({
-      action: "connect.linear.addComment",
+      action: "linear.issue.addComment",
       target: "issue:1",
       risk: "high",
       requireApproval: true,

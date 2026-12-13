@@ -54,6 +54,9 @@ export function verifySlackSignature(params: {
   if (!params.timestampHeader || !params.signatureHeader) {
     return { ok: false, reason: "missing_slack_signature_headers" };
   }
+  if (!/^\d+$/.test(params.timestampHeader)) {
+    return { ok: false, reason: "invalid_slack_timestamp" };
+  }
   const ts = Number.parseInt(params.timestampHeader, 10);
   if (!Number.isSafeInteger(ts)) {
     return { ok: false, reason: "invalid_slack_timestamp" };

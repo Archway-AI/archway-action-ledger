@@ -49,8 +49,11 @@ jobs:
       - run: pnpm verify
       - name: Postgres integration & tenant isolation suite
         env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test
         run: pnpm test:pg
       - name: DCO check (PRs)
         if: github.event_name == 'pull_request'
-        run: node scripts/dco-check.ts "origin/${{ github.base_ref }}..${{ github.event.pull_request.head.sha }}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/dco-check.ts "origin/${BASE_REF}..${HEAD_SHA}"

@@ -16,8 +16,9 @@ RUN pnpm --filter @archwayai/action-ledger-server... build
 FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages/core ./packages/core
-COPY --from=builder /app/packages/server ./packages/server
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/packages/core ./packages/core
+COPY --from=builder --chown=node:node /app/packages/server ./packages/server
+USER node
 EXPOSE 4100
 CMD ["node", "packages/server/dist/bin.mjs"]

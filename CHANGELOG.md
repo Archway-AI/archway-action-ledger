@@ -4,6 +4,17 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- **Packaging & Apache-2.0 attribution**: Included `LICENSE` and `NOTICE` inside all three publishable npm packages (`@archwayai/action-ledger-core`, `@archwayai/action-ledger-server`, `@archwayai/action-ledger`), moved `@types/pg` into `@archwayai/action-ledger-server` runtime `dependencies` to prevent `TS7016` in strict TypeScript consumers, and fixed `.github/workflows/release.yml` pnpm 10 publish invocation and OIDC auth handling.
+- **SSE disconnect cleanup & CORS hardening**: Added idempotent `ReadableStream.cancel()` + `AbortSignal` cleanup and 25s `: keep-alive` heartbeat on `GET /v1/orgs/:orgId/events`, wired HTTP socket abort propagation in `serveHttp()`, normalized `COCKPIT_ORIGIN` for Hono CORS, and eliminated duplicate `Vary: Origin` headers.
+- **SDK 403 refusals & ambiguous provider errors**: Narrowed `POST /v1/actions` `403` handling so non-proposal refusals (such as `insufficient_scope`) throw `ActionLedgerRefusalError`, classified Node `TimeoutError` and `fetch failed` (`cause.code`) errors as `outcome: "unknown"`, and preserved the original provider error if completion reporting fails.
+- **Full receipt export pagination**: Added `?afterSeq=` and `?limit=` to `/v1/receipts` and `/v1/orgs/:orgId/receipts`, added `ledger.exportAllReceipts()`, updated `action-ledger receipts` CLI and Cockpit `/ledger` export to paginate full history without 200-row truncation, and added CLI validation + `--action` offline verification.
+- **Least-privilege Postgres & test safety**: Added `ACTION_LEDGER_SKIP_MIGRATIONS=1` and `--migrate-only` (`ACTION_LEDGER_MIGRATE_ONLY=1`) to `action-ledger-server`, switched `server.pg.test.ts` to a guarded disposable `TEST_DATABASE_URL`, persisted operational `reconciliation_note` on `al_warrants`, added advisory locking on policy version updates, and ran `packages/server/Dockerfile` as non-root `USER node`.
+- **Slack, Cockpit & examples**: Failed closed when Slack interactive payloads omit `channel.id` or `message.ts` on Slack-posted cards, enforced strict integer Slack timestamps, honored `?org=&action=` deep links via `GET /v1/orgs/:orgId/actions/:id`, fixed live Gorgias API payload (`from_agent: true` + `sender`), added independently computed golden crypto vectors, tightened `scripts/dco-check.ts`, and cleaned `.gitignore` and docs.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

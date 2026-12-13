@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/action-ledger-cockpit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Archway Action Ledger Cockpit — calm 4-screen human Decision UI built directly on public @archwayai/ui@0.2.0.",
   "license": "Apache-2.0",

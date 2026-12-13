@@ -25,7 +25,9 @@ function receiptHighlights(body: Record<string, unknown>): string[] {
 }
 
 export default function LedgerPage() {
+  const [orgId, setOrgId] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<CockpitReceipt[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
   const [chainOk, setChainOk] = useState<boolean | null>(null);
   const [headHash, setHeadHash] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
@@ -34,10 +36,12 @@ export default function LedgerPage() {
     try {
       setError(null);
       const me = await cockpitApi.me();
-      const orgId = me.orgs[0]?.id;
-      if (!orgId) return;
-      const res = await cockpitApi.listReceipts(orgId);
+      const firstOrg = me.orgs[0]?.id ?? null;
+      setOrgId(firstOrg);
+      if (!firstOrg) return;
+      const res = await cockpitApi.listReceipts(firstOrg, { limit: 200 });
       setReceipts(res.receipts.toReversed());
+      setTotalCount(res.verification.count);
       setChainOk(res.verification.ok);
       setHeadHash(res.verification.headHash);
     } catch (err) {
@@ -49,16 +53,34 @@ export default function LedgerPage() {
     void load();
   }, [load]);
 
-  function downloadBundle() {
-    const blob = new Blob([JSON.stringify({ receipts: receipts.toReversed() }, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "action-ledger-receipts.json";
-    a.click();
-    URL.revokeObjectURL(url);
+  async function downloadBundle() {
+    if (!orgId) return;
+    try {
+      setError(null);
+      const all: CockpitReceipt[] = [];
+      let afterSeq = 0;
+      let expectedCount = 0;
+      while (true) {
+        const page = await cockpitApi.listReceipts(orgId, { afterSeq, limit: 500 });
+        expectedCount = page.verification.count;
+        if (page.receipts.length === 0) break;
+        all.push(...page.receipts);
+        const lastSeq = page.receipts[page.receipts.length - 1]!.seq;
+        if (lastSeq <= afterSeq || all.length >= expectedCount) break;
+        afterSeq = lastSeq;
+      }
+      const blob = new Blob([JSON.stringify({ receipts: all }, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "action-ledger-receipts.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to export receipts");
+    }
   }
 
   return (
@@ -76,10 +98,10 @@ export default function LedgerPage() {
         <div className="flex flex-wrap items-center gap-2">
           {chainOk !== null ? (
             <Badge tone={chainOk ? "ok" : "err"}>
-              {chainOk ? `Chain verified (${receipts.length})` : "Chain integrity error"}
+              {chainOk ? `Chain verified (${totalCount})` : "Chain integrity error"}
             </Badge>
           ) : null}
-          <Button variant="secondary" size="sm" onClick={downloadBundle}>
+          <Button variant="secondary" size="sm" onClick={() => void downloadBundle()}>
             Export JSON
           </Button>
         </div>

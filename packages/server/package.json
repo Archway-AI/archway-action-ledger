@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/action-ledger-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Archway Action Ledger HTTP governance server: Hono API, Better Auth, Postgres (RLS + append-only receipts), and Slack Model D approval courier.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",
@@ -33,7 +33,9 @@
   "files": [
     "dist",
     "src/db/migrations",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "main": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
@@ -54,6 +56,7 @@
   },
   "dependencies": {
     "@archwayai/action-ledger-core": "workspace:*",
+    "@types/pg": "8.23.1",
     "better-auth": "1.7.29",
     "hono": "4.13.13",
     "pg": "8.23.1",
@@ -61,7 +64,6 @@
   },
   "devDependencies": {
     "@types/node": "24.19.2",
-    "@types/pg": "8.23.1",
     "tsdown": "0.23.1",
     "typescript": "5.9.3",
     "vitest": "5.0.5"

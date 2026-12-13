@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { verifyReceiptChain, type ReceiptRecord } from "@archwayai/action-ledger-core";
+import {
+  verifyReceiptChain,
+  verifyReceiptRecord,
+  type ReceiptRecord,
+} from "@archwayai/action-ledger-core";
 import { createActionLedger } from "./client.ts";
 
 /**
@@ -37,9 +41,16 @@ async function main() {
       console.error("Usage: action-ledger verify-receipt <receipts.json>");
       process.exit(2);
     }
-    const raw = JSON.parse(readFileSync(file, "utf8")) as
-      ReceiptRecord[] | { receipts: ReceiptRecord[] };
-    const list = Array.isArray(raw) ? raw : raw.receipts;
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const list = Array.isArray(raw)
+      ? (raw as ReceiptRecord[])
+      : raw && typeof raw === "object" && Array.isArray((raw as { receipts?: unknown }).receipts)
+        ? (raw as { receipts: ReceiptRecord[] }).receipts
+        : null;
+    if (!list) {
+      console.error("Invalid receipt bundle JSON: expected an array or { receipts: [...] }.");
+      process.exit(2);
+    }
     const result = verifyReceiptChain(list);
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exit(1);
@@ -75,15 +86,29 @@ async function main() {
 
   if (cmd === "receipts") {
     const idx = rest.indexOf("--action");
-    const actionId = idx >= 0 ? rest[idx + 1] : undefined;
-    const res = await ledger.listReceipts(actionId);
-    if (!actionId) {
-      const offline = verifyReceiptChain(res.receipts);
+    if (idx >= 0) {
+      const actionId = rest[idx + 1];
+      if (!actionId || actionId.startsWith("-")) {
+        console.error("Usage: action-ledger receipts --action <actionId>");
+        process.exit(2);
+      }
+      const res = await ledger.listReceipts({ actionId });
+      const offline = {
+        ok: res.receipts.every((r) => verifyReceiptRecord(r).ok),
+        count: res.receipts.length,
+      };
       console.log(JSON.stringify({ ...res, offline }, null, 2));
       if (!offline.ok) process.exit(1);
-    } else {
-      console.log(JSON.stringify(res, null, 2));
+      return;
     }
+    const res = await ledger.exportAllReceipts();
+    const offline = verifyReceiptChain(res.receipts);
+    const completeMatch =
+      offline.ok &&
+      offline.count === res.verification.count &&
+      offline.headHash === res.verification.headHash;
+    console.log(JSON.stringify({ ...res, offline, completeMatch }, null, 2));
+    if (!completeMatch) process.exit(1);
     return;
   }
 

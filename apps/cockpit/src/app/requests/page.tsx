@@ -18,6 +18,7 @@ export default function RequestsPage() {
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState<DeclineReasonCode>("missing_business_rule");
   const [declineNote, setDeclineNote] = useState("");
+  const [focusedAction, setFocusedAction] = useState<CockpitAction | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [reconcileNotes, setReconcileNotes] = useState<Record<string, string>>({});
   const [reconcileRefs, setReconcileRefs] = useState<Record<string, string>>({});
@@ -25,12 +26,41 @@ export default function RequestsPage() {
   const load = useCallback(async () => {
     try {
       setError(null);
+      const search =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const requestedOrg = search?.get("org") || null;
+      const requestedAction = search?.get("action") || null;
+
       const me = await cockpitApi.me();
-      const firstOrg = me.orgs[0]?.id ?? null;
-      setOrgId(firstOrg);
-      if (!firstOrg) return;
-      const res = await cockpitApi.listActions(firstOrg);
-      setActions(res.actions);
+      const targetOrg =
+        (requestedOrg && me.orgs.some((o) => o.id === requestedOrg) ? requestedOrg : null) ??
+        me.orgs[0]?.id ??
+        null;
+      setOrgId(targetOrg);
+      if (!targetOrg) return;
+
+      const [pendingRes, unknownRes] = await Promise.all([
+        cockpitApi.listActions(targetOrg, { status: "pending_approval", limit: 500 }),
+        cockpitApi.listActions(targetOrg, { status: "outcome_unknown", limit: 500 }),
+      ]);
+      const combined = new Map<string, CockpitAction>();
+      for (const a of [...unknownRes.actions, ...pendingRes.actions]) {
+        combined.set(a.id, a);
+      }
+      if (requestedAction && !combined.has(requestedAction)) {
+        try {
+          const single = await cockpitApi.getAction(targetOrg, requestedAction);
+          setFocusedAction(single.action);
+        } catch {
+          setFocusedAction(null);
+        }
+      } else {
+        setFocusedAction(null);
+      }
+      if (requestedAction && combined.has(requestedAction)) {
+        setExpandedId((prev) => prev ?? requestedAction);
+      }
+      setActions(Array.from(combined.values()));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load queue");
     }
@@ -75,21 +105,31 @@ export default function RequestsPage() {
 
   async function onApprove(a: CockpitAction) {
     if (!orgId) return;
-    await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
-    await load();
+    try {
+      setError(null);
+      await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to approve action");
+    }
   }
 
   async function onSubmitDecline(a: CockpitAction) {
     if (!orgId) return;
-    await cockpitApi.decide(orgId, a.id, {
-      verdict: "decline",
-      payloadSha256: a.payloadSha256,
-      declineReason,
-      note: declineNote || undefined,
-    });
-    setDecliningId(null);
-    setDeclineNote("");
-    await load();
+    try {
+      setError(null);
+      await cockpitApi.decide(orgId, a.id, {
+        verdict: "decline",
+        payloadSha256: a.payloadSha256,
+        declineReason,
+        note: declineNote || undefined,
+      });
+      setDecliningId(null);
+      setDeclineNote("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to decline action");
+    }
   }
 
   async function onReconcile(
@@ -97,14 +137,19 @@ export default function RequestsPage() {
     resolution: "confirmed_succeeded" | "confirmed_failed" | "compensated",
   ) {
     if (!orgId) return;
-    const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
-    const providerRef = reconcileRefs[a.id]?.trim() || undefined;
-    await cockpitApi.reconcile(orgId, a.id, {
-      resolution,
-      note,
-      ...(providerRef ? { providerRef } : {}),
-    });
-    await load();
+    try {
+      setError(null);
+      const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
+      const providerRef = reconcileRefs[a.id]?.trim() || undefined;
+      await cockpitApi.reconcile(orgId, a.id, {
+        resolution,
+        note,
+        ...(providerRef ? { providerRef } : {}),
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reconcile action");
+    }
   }
 
   return (
@@ -134,6 +179,33 @@ export default function RequestsPage() {
             .
           </CardContent>
         </Card>
+      ) : null}
+
+      {focusedAction ? (
+        <section aria-label="Focused action" className="flex flex-col gap-3">
+          <h2 className="text-xs font-semibold tracking-wider text-ds-muted uppercase">
+            Linked action (already resolved)
+          </h2>
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-base">
+                  {focusedAction.summary ?? focusedAction.action}
+                </CardTitle>
+                <Badge tone="neutral">{focusedAction.status}</Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2 text-sm text-ds-muted">
+              <p>
+                Target <span className="aui-mono">{focusedAction.target}</span> · Agent{" "}
+                <span className="aui-mono">{focusedAction.agentName ?? focusedAction.agentId}</span>
+              </p>
+              <a href="/ledger" className="text-xs underline">
+                Inspect full receipt chain in Ledger →
+              </a>
+            </CardContent>
+          </Card>
+        </section>
       ) : null}
 
       {unknownOutcomes.length > 0 ? (

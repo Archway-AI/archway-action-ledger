@@ -41,7 +41,7 @@ const refundTool = governedTool(rawRefundTool, {
 ## Offline Receipt Verification CLI
 
 ```bash
-npx action-ledger verify-receipt receipts.json
+npx @archwayai/action-ledger verify-receipt receipts.json
 ```
 
 Also re-exports `verifyWarrantToken`, `verifyReceiptChain`, `verifyReceiptRecord`, and `canonicalDigest` directly from `@archwayai/action-ledger`.
