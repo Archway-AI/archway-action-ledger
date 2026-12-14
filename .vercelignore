@@ -1,0 +1,13 @@
+.git
+node_modules
+.next
+apps/cockpit/.next
+.turbo
+dist
+packages/*/dist
+coverage
+.vercel
+.env
+.env.local
+*.tsbuildinfo
+.DS_Store

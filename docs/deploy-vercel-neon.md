@@ -24,8 +24,9 @@ DATABASE_URL="$MIGRATION_DATABASE_URL" ACTION_LEDGER_MIGRATE_ONLY=1 \
   pnpm --filter @archwayai/action-ledger-server exec node dist/bin.mjs --migrate-only
 
 # 2. Create NOSUPERUSER NOBYPASSRLS runtime role (safe and idempotent to re-run under Neon's non-superuser neondb_owner)
+# Note: on macOS Homebrew libpq with `?sslmode=verify-full`, export `PGSSLROOTCERT=system` so `psql` uses the OS CA bundle.
 export APP_DB_PASSWORD="$(openssl rand -hex 24)"
-psql "$MIGRATION_DATABASE_URL" -v app_role=al_app -f scripts/setup-app-role.sql
+PGSSLROOTCERT=system psql "$MIGRATION_DATABASE_URL" -v app_role=al_app -f scripts/setup-app-role.sql
 ```
 
 Build your least-privilege runtime `APP_DATABASE_URL` by swapping the user/password in your **pooled (`-pooler`)** Neon URL to `al_app:${APP_DB_PASSWORD}` and keeping `?sslmode=verify-full`:
