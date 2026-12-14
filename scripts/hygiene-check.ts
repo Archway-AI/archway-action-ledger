@@ -32,9 +32,36 @@ const NEGATIVE_GUARD_ALLOWLIST = new Set([
 
 const LOCAL_PATH_RE = /(?:\/Users\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)/;
 const PRIVATE_SCOPE_RE = /@archway-ai\//;
+const GIT_SSH_RE = /git\+ssh:\/\//;
 const CGNAT_IP_RE = /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/;
 const ACTION_USES_RE = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm;
 const PINNED_SHA_RE = /@[0-9a-f]{40}$/;
+
+function checkCheckoutSteps(rel: string, content: string): string[] {
+  const lines = content.split(/\r?\n/);
+  const errs: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const match = /^(\s*)-\s+uses:\s*actions\/checkout@/.exec(line);
+    if (!match) continue;
+    const stepIndent = match[1]!.length;
+    let foundPersistFalse = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j]!;
+      if (next.trim() === "" || next.trim().startsWith("#")) continue;
+      const nextIndent = next.length - next.trimStart().length;
+      if (nextIndent <= stepIndent) break;
+      if (/^\s*persist-credentials:\s*false\b/.test(next)) {
+        foundPersistFalse = true;
+        break;
+      }
+    }
+    if (!foundPersistFalse) {
+      errs.push(`${rel}:${i + 1}: actions/checkout step must set persist-credentials: false`);
+    }
+  }
+  return errs;
+}
 
 for (const rel of files) {
   let content: string;
@@ -54,6 +81,9 @@ for (const rel of files) {
   if (PRIVATE_SCOPE_RE.test(content) && !NEGATIVE_GUARD_ALLOWLIST.has(rel)) {
     failures.push(`${rel}: contains private scope reference`);
   }
+  if (GIT_SSH_RE.test(content) && !NEGATIVE_GUARD_ALLOWLIST.has(rel)) {
+    failures.push(`${rel}: contains git+ssh:// dependency or URL`);
+  }
 
   if (rel.startsWith(".github/workflows/") && (rel.endsWith(".yml") || rel.endsWith(".yaml"))) {
     for (const match of content.matchAll(ACTION_USES_RE)) {
@@ -63,9 +93,7 @@ for (const rel of files) {
         failures.push(`${rel}: GitHub Action '${ref}' is not pinned to a full 40-char commit SHA`);
       }
     }
-    if (content.includes("actions/checkout@") && !content.includes("persist-credentials: false")) {
-      failures.push(`${rel}: actions/checkout must set persist-credentials: false`);
-    }
+    failures.push(...checkCheckoutSteps(rel, content));
   }
 }
 
@@ -100,15 +128,22 @@ for (const pkg of ["packages/core", "packages/server", "packages/sdk", "apps/coc
   if (pkg === "packages/sdk") {
     const serverJson = JSON.parse(readFileSync(resolve(root, pkg, "server.json"), "utf8")) as {
       name: string;
+      description: string;
       version: string;
       packages: Array<{ version: string }>;
     };
     if (manifest.mcpName !== serverJson.name) {
       failures.push(`packages/sdk/package.json mcpName !== server.json name (${serverJson.name})`);
     }
+    if (serverJson.description.length > 100) {
+      failures.push(
+        `packages/sdk/server.json description length ${serverJson.description.length} > 100 (Official MCP Registry schema maxLength)`,
+      );
+    }
     if (
       serverJson.version !== rootPkg.version ||
-      serverJson.packages[0]?.version !== rootPkg.version
+      serverJson.packages.length === 0 ||
+      serverJson.packages.some((entry) => entry.version !== rootPkg.version)
     ) {
       failures.push(`packages/sdk/server.json version mismatch with ${rootPkg.version}`);
     }

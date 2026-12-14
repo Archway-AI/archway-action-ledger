@@ -40,7 +40,7 @@ try {
     const key = rel.split("/")[1]!;
     tarballs[key] = tgz;
 
-    const pkgJsonInTar = run("tar", ["-xOf", tgz, "package/package.json"], packDir);
+    const pkgJsonInTar = run("tar", ["-xzOf", tgz, "package/package.json"], packDir);
     if (pkgJsonInTar.includes("workspace:")) {
       throw new Error(`Tarball ${tgz} leaked workspace:* specifier`);
     }
@@ -49,6 +49,7 @@ try {
       version: string;
       license?: string;
       mcpName?: string;
+      dependencies?: Record<string, string>;
       repository?: { url?: string };
       homepage?: string;
       bugs?: { url?: string };
@@ -61,6 +62,14 @@ try {
       throw new Error(`Tarball ${tgz} license ${parsed.license} !== Apache-2.0`);
     }
     if (
+      (key === "server" || key === "sdk") &&
+      parsed.dependencies?.["@archwayai/action-ledger-core"] !== expectedVersion
+    ) {
+      throw new Error(
+        `Tarball ${tgz} core dependency ${parsed.dependencies?.["@archwayai/action-ledger-core"]} !== ${expectedVersion}`,
+      );
+    }
+    if (
       !parsed.repository?.url?.includes("Archway-AI/archway-action-ledger") ||
       !parsed.homepage ||
       !parsed.bugs?.url ||
@@ -69,17 +78,22 @@ try {
       throw new Error(`Tarball ${tgz} missing required npm metadata`);
     }
 
-    const tarList = run("tar", ["-tzf", tgz], packDir);
+    const tarEntries = new Set(
+      run("tar", ["-tzf", tgz], packDir)
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
     for (const required of ["package/README.md", "package/LICENSE", "package/NOTICE"]) {
-      if (!tarList.includes(required)) {
+      if (!tarEntries.has(required)) {
         throw new Error(`Tarball ${tgz} is missing ${required}`);
       }
     }
-    if (key === "server" && !tarList.includes("package/src/db/migrations/0001_init.sql")) {
+    if (key === "server" && !tarEntries.has("package/src/db/migrations/0001_init.sql")) {
       throw new Error(`Server tarball ${tgz} missing 0001_init.sql`);
     }
     if (key === "sdk") {
-      if (!tarList.includes("package/server.json")) {
+      if (!tarEntries.has("package/server.json")) {
         throw new Error(`SDK tarball ${tgz} missing server.json`);
       }
       if (parsed.mcpName !== "io.github.Archway-AI/action-ledger") {
@@ -237,7 +251,8 @@ writeFileSync("receipts.json", JSON.stringify({ receipts: [r1] }));
   const mcpInput = [
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
     JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+    JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
     "",
   ].join("\n");
   const mcpOut = execFileSync("./node_modules/.bin/action-ledger", ["mcp"], {
@@ -260,15 +275,18 @@ writeFileSync("receipts.json", JSON.stringify({ receipts: [r1] }));
           result?: { tools?: Array<{ name: string }>; serverInfo?: { version: string } };
         },
     );
-  if (mcpOut.length !== 2) {
+  if (mcpOut.length !== 3) {
     throw new Error(
-      `Expected 2 MCP responses (notifications must stay silent), got ${mcpOut.length}`,
+      `Expected 3 MCP responses (notifications must stay silent), got ${mcpOut.length}`,
     );
   }
   if (mcpOut[0]?.result?.serverInfo?.version !== expectedVersion) {
     throw new Error(`Unexpected MCP serverInfo.version: ${JSON.stringify(mcpOut[0])}`);
   }
-  const mcpToolNames = (mcpOut[1]?.result?.tools ?? []).map((t) => t.name);
+  if (mcpOut[1]?.id !== 2 || !mcpOut[1]?.result) {
+    throw new Error(`Unexpected MCP ping response: ${JSON.stringify(mcpOut[1])}`);
+  }
+  const mcpToolNames = (mcpOut[2]?.result?.tools ?? []).map((t) => t.name);
   if (
     mcpToolNames.length !== 4 ||
     mcpToolNames.some((n) => n.includes("approve") || n.includes("decide"))

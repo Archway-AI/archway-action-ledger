@@ -54,7 +54,10 @@ export default function RequestsPage() {
             single.action.status === "pending_approval" ||
             single.action.status === "outcome_unknown"
           ) {
-            combined.set(single.action.id, single.action);
+            const pinned = new Map<string, CockpitAction>([[single.action.id, single.action]]);
+            for (const [k, v] of combined) pinned.set(k, v);
+            combined.clear();
+            for (const [k, v] of pinned) combined.set(k, v);
             setFocusedAction(null);
           } else {
             setFocusedAction(single.action);

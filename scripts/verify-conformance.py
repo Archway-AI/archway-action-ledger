@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any
@@ -30,10 +31,18 @@ def canonicalize(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
+        if abs(value) > 9007199254740991:
+            raise ValueError(f"Unsafe integer outside JS safe range: {value}")
         return str(value)
     if isinstance(value, float):
-        if value == 0.0:
-            return "0"
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite number: {value}")
+        if math.copysign(1.0, value) < 0 and value == 0.0:
+            raise ValueError("Negative zero is forbidden")
+        if abs(value) > 9007199254740991:
+            raise ValueError(f"Unsafe float outside JS safe range: {value}")
+        if value.is_integer():
+            return str(int(value))
         return json.dumps(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
@@ -72,32 +81,40 @@ def sign_warrant(claims: dict[str, Any], secret: str) -> str:
     return f"war_v1.{enc}.{sig}"
 
 
-def verify_warrant(token: str, secret: str, opts: dict[str, Any]) -> tuple[bool, str | None]:
+def verify_warrant(
+    token: str, secret: str, opts: dict[str, Any]
+) -> tuple[bool, dict[str, Any] | None, str | None]:
     parts = token.split(".")
     if len(parts) != 3 or parts[0] != "war_v1" or not parts[1] or not parts[2]:
-        return False, "malformed_warrant"
+        return False, None, "malformed_warrant"
     _, enc, provided_sig = parts
-    expected_sig = b64url_encode(
-        hmac.new(secret.encode("utf-8"), f"war_v1.{enc}".encode("utf-8"), hashlib.sha256).digest()
-    )
+    expected_digest = hmac.new(
+        secret.encode("utf-8"), f"war_v1.{enc}".encode("utf-8"), hashlib.sha256
+    ).digest()
+    expected_sig = b64url_encode(expected_digest)
     if not hmac.compare_digest(provided_sig.encode("utf-8"), expected_sig.encode("utf-8")):
-        return False, "invalid_signature"
+        return False, None, "invalid_signature"
+    if not hmac.compare_digest(b64url_decode(provided_sig), expected_digest):
+        return False, None, "invalid_signature"
     claims = json.loads(b64url_decode(enc).decode("utf-8"))
     if parse_iso_ms(opts["now"]) >= parse_iso_ms(claims["expiresAt"]):
-        return False, "warrant_expired"
+        return False, None, "warrant_expired"
     if "expectedOrgId" in opts and claims["orgId"] != opts["expectedOrgId"]:
-        return False, "org_mismatch"
+        return False, None, "org_mismatch"
     if "expectedAgentId" in opts and claims["agentId"] != opts["expectedAgentId"]:
-        return False, "agent_id_mismatch"
+        return False, None, "agent_id_mismatch"
     if "expectedPayloadSha256" in opts and claims["payloadSha256"] != opts["expectedPayloadSha256"]:
-        return False, "payload_digest_mismatch"
-    return True, None
+        return False, None, "payload_digest_mismatch"
+    return True, claims, None
 
 
-def verify_chain(receipts: list[dict[str, Any]], genesis_prev: str) -> tuple[bool, list[str]]:
+def verify_chain(
+    receipts: list[dict[str, Any]], genesis_prev: str
+) -> tuple[bool, str | None, int, str, list[str]]:
     errors: list[str] = []
     expected_prev = genesis_prev
     expected_org = receipts[0]["orgId"] if receipts else None
+    head_seq = 0
     for idx, r in enumerate(receipts):
         expected_seq = idx + 1
         if r["orgId"] != expected_org:
@@ -127,7 +144,8 @@ def verify_chain(receipts: list[dict[str, Any]], genesis_prev: str) -> tuple[boo
         if recomputed_hash != r["hash"]:
             errors.append("envelope_hash_mismatch")
         expected_prev = r["hash"]
-    return len(errors) == 0, errors
+        head_seq = r["seq"]
+    return len(errors) == 0, expected_org, head_seq, expected_prev, errors
 
 
 def main() -> int:
@@ -160,14 +178,30 @@ def main() -> int:
         got_subj = f"subj_{h[:32]}"
         assert got_subj == case["expectedSubjectRef"], f"subjectRef mismatch: {got_subj}"
 
-    # 3. Warrants
+    # 3. Warrants (including raw 32-byte difference on tampered_signature and decoded claims check)
     w = data["warrants"]
-    got_tok = sign_warrant(w["valid"]["claims"], w["secret"])
+    valid_claims = w["valid"]["claims"]
+    got_tok = sign_warrant(valid_claims, w["secret"])
     assert got_tok == w["valid"]["expectedToken"], "warrant token mismatch"
-    ok, reason = verify_warrant(got_tok, w["secret"], {"now": w["valid"]["verifyNow"]})
-    assert ok and reason is None, f"valid warrant rejected: {reason}"
+    ok, decoded_claims, reason = verify_warrant(
+        got_tok,
+        w["secret"],
+        {
+            "now": w["valid"]["verifyNow"],
+            "expectedOrgId": valid_claims["orgId"],
+            "expectedAgentId": valid_claims["agentId"],
+            "expectedPayloadSha256": valid_claims["payloadSha256"],
+        },
+    )
+    assert ok and reason is None and decoded_claims == valid_claims, (
+        f"valid warrant rejected or claims mismatch: reason={reason}"
+    )
+    valid_raw_sig = b64url_decode(got_tok.rsplit(".", 1)[1])
     for bad in w["invalidCases"]:
-        ok, reason = verify_warrant(bad["token"], w["secret"], bad)
+        if bad["name"] == "tampered_signature":
+            bad_raw_sig = b64url_decode(bad["token"].rsplit(".", 1)[1])
+            assert bad_raw_sig != valid_raw_sig, "tampered_signature must mutate actual HMAC bytes"
+        ok, _, reason = verify_warrant(bad["token"], w["secret"], bad)
         assert not ok and reason == bad["expectedReason"], (
             f"warrant {bad['name']}: expected {bad['expectedReason']}, got ok={ok} reason={reason}"
         )
@@ -175,11 +209,13 @@ def main() -> int:
     # 4. Receipt chains
     genesis = data["genesisPrevHash"]
     valid_chain = data["receiptChains"]["valid"]
-    ok, errs = verify_chain(valid_chain["receipts"], genesis)
+    ok, org_id, head_seq, head_hash, errs = verify_chain(valid_chain["receipts"], genesis)
     assert ok and not errs, f"valid receipt chain failed: {errs}"
-    assert valid_chain["receipts"][-1]["hash"] == valid_chain["expectedHeadHash"]
+    assert org_id == valid_chain["orgId"], f"orgId mismatch: {org_id}"
+    assert head_seq == valid_chain["expectedHeadSeq"], f"headSeq mismatch: {head_seq}"
+    assert head_hash == valid_chain["expectedHeadHash"], f"headHash mismatch: {head_hash}"
     for bad in data["receiptChains"]["invalidCases"]:
-        ok, errs = verify_chain(bad["receipts"], genesis)
+        ok, _, _, _, errs = verify_chain(bad["receipts"], genesis)
         assert not ok and bad["expectedReason"] in errs, (
             f"chain {bad['name']}: expected {bad['expectedReason']} in {errs}"
         )

@@ -91,11 +91,15 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
     return { jsonrpc: "2.0", id, result: {} };
   }
   if (req.method === "initialize") {
+    const requestedVersion =
+      typeof req.params?.["protocolVersion"] === "string"
+        ? req.params["protocolVersion"]
+        : "2025-06-18";
     return {
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: (req.params?.["protocolVersion"] as string) ?? "2025-06-18",
+        protocolVersion: requestedVersion,
         capabilities: { tools: {} },
         serverInfo: { name: "archway-action-ledger", version: "0.1.2" },
       },

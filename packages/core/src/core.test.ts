@@ -439,19 +439,25 @@ describe("@archwayai/action-ledger-core", () => {
       expect(hashSubjectRef(c.orgId, c.rawSubject, pepper)).toBe(c.expectedSubjectRef);
     }
 
-    const signed = signWarrant(vectors.warrants.valid.claims, vectors.warrants.secret);
-    expect(signed).toBe(vectors.warrants.valid.expectedToken);
+    const validWarrant = vectors.warrants.valid;
+    const signed = signWarrant(validWarrant.claims, vectors.warrants.secret);
+    expect(signed).toBe(validWarrant.expectedToken);
     expect(
       verifyWarrantToken(signed, vectors.warrants.secret, {
-        now: new Date(vectors.warrants.valid.verifyNow),
-      }).ok,
-    ).toBe(true);
+        now: new Date(validWarrant.verifyNow),
+        expectedOrgId: validWarrant.claims.orgId,
+        expectedAgentId: validWarrant.claims.agentId,
+        expectedPayloadSha256: validWarrant.claims.payloadSha256,
+      }),
+    ).toEqual({ ok: true, claims: validWarrant.claims });
     for (const bad of vectors.warrants.invalidCases) {
       const res = verifyWarrantToken(bad.token, vectors.warrants.secret, {
         now: new Date(bad.now),
-        ...(bad.expectedOrgId ? { expectedOrgId: bad.expectedOrgId } : {}),
-        ...(bad.expectedAgentId ? { expectedAgentId: bad.expectedAgentId } : {}),
-        ...(bad.expectedPayloadSha256 ? { expectedPayloadSha256: bad.expectedPayloadSha256 } : {}),
+        ...(bad.expectedOrgId !== undefined ? { expectedOrgId: bad.expectedOrgId } : {}),
+        ...(bad.expectedAgentId !== undefined ? { expectedAgentId: bad.expectedAgentId } : {}),
+        ...(bad.expectedPayloadSha256 !== undefined
+          ? { expectedPayloadSha256: bad.expectedPayloadSha256 }
+          : {}),
       });
       expect(res, bad.name).toEqual({ ok: false, reason: bad.expectedReason });
     }
