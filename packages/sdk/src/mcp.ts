@@ -83,15 +83,25 @@ export interface JsonRpcRequest {
 }
 
 export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcRequest) {
+  if (req.method.startsWith("notifications/")) {
+    return null;
+  }
   const id = req.id ?? null;
+  if (req.method === "ping") {
+    return { jsonrpc: "2.0", id, result: {} };
+  }
   if (req.method === "initialize") {
+    const requestedVersion =
+      typeof req.params?.["protocolVersion"] === "string"
+        ? req.params["protocolVersion"]
+        : "2025-06-18";
     return {
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: (req.params?.["protocolVersion"] as string) ?? "2025-06-18",
+        protocolVersion: requestedVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "archway-action-ledger", version: "0.1.1" },
+        serverInfo: { name: "archway-action-ledger", version: "0.1.2" },
       },
     };
   }

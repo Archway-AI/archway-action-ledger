@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/action-ledger-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Archway Action Ledger HTTP governance server: Hono API, Better Auth, Postgres (RLS + append-only receipts), and Slack Model D approval courier.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import {
   verifyReceiptChain,
   verifyReceiptRecord,
   type ReceiptRecord,
 } from "@archwayai/action-ledger-core";
 import { createActionLedger } from "./client.ts";
+import { handleMcpRequest, type JsonRpcRequest } from "./mcp.ts";
 
 /**
  * `action-ledger` CLI — agent-first (`--json`) and human-friendly governance CLI.
@@ -14,6 +16,7 @@ import { createActionLedger } from "./client.ts";
  * - `action-ledger verify-receipt <file.json>`  — Offline cryptographic receipt-chain verification (zero network/DB!)
  * - `action-ledger status <actionId>`           — Inspect action status & approval URL
  * - `action-ledger receipts [--action <id>]`    — Fetch & verify org receipts
+ * - `action-ledger mcp`                         — Run the agent-safe JSON-RPC 2.0 MCP server over stdio
  * - `action-ledger dev`                         — Print 60-second local sandbox startup guide
  */
 
@@ -24,6 +27,7 @@ Usage:
   action-ledger verify-receipt <file.json>  Verify a receipt bundle completely offline
   action-ledger status <actionId>           Fetch action state (needs ACTION_LEDGER_URL + ACTION_LEDGER_API_KEY)
   action-ledger receipts [--action <id>]    Fetch & verify receipt chain
+  action-ledger mcp                         Run the agent-safe JSON-RPC 2.0 MCP server over stdio
   action-ledger dev                         Show quickstart commands for local Postgres + server + Cockpit
 `);
 }
@@ -109,6 +113,62 @@ async function main() {
       offline.headHash === res.verification.headHash;
     console.log(JSON.stringify({ ...res, offline, completeMatch }, null, 2));
     if (!completeMatch) process.exit(1);
+    return;
+  }
+
+  if (cmd === "mcp") {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        process.stdout.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
+        );
+        continue;
+      }
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        (parsed as { jsonrpc?: unknown }).jsonrpc !== "2.0" ||
+        typeof (parsed as { method?: unknown }).method !== "string"
+      ) {
+        const errId =
+          parsed &&
+          typeof parsed === "object" &&
+          (typeof (parsed as { id?: unknown }).id === "string" ||
+            typeof (parsed as { id?: unknown }).id === "number")
+            ? (parsed as { id: string | number }).id
+            : null;
+        process.stdout.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: errId, error: { code: -32600, message: "Invalid Request" } })}\n`,
+        );
+        continue;
+      }
+      const req = parsed as JsonRpcRequest;
+      try {
+        const response = await handleMcpRequest(ledger, req);
+        if (response !== null && req.id !== undefined) {
+          process.stdout.write(`${JSON.stringify(response)}\n`);
+        }
+      } catch (err) {
+        if (req.id !== undefined) {
+          process.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id ?? null,
+              error: {
+                code: -32603,
+                message: err instanceof Error ? err.message : "Internal error",
+              },
+            })}\n`,
+          );
+        }
+      }
+    }
     return;
   }
 

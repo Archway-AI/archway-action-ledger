@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CanonicalizationError,
@@ -21,7 +23,7 @@ import {
   verifyReceiptRecord,
   verifyWarrantToken,
 } from "./index.ts";
-import type { PolicyDocument } from "./index.ts";
+import type { DigestDomain, PolicyDocument, ReceiptRecord, WarrantClaims } from "./index.ts";
 
 describe("@archwayai/action-ledger-core", () => {
   it("canonicalizes deterministically and rejects lone surrogates & unsafe ints", () => {
@@ -380,47 +382,118 @@ describe("@archwayai/action-ledger-core", () => {
     ).toBe("auto_demoted");
   });
 
-  it("matches independently computed golden v1 digest, warrant, and receipt vectors", () => {
-    const payloadDigest = canonicalDigest(DIGEST_DOMAINS.actionPayload, {
-      ticket: 42,
-      action: "gorgias.note.add",
-    });
-    expect(payloadDigest).toBe("1218b95455fc689f25a2ce424d3bc93488aec3e1739e71bc2db024f4e7c172af");
+  it("matches language-agnostic conformance/v1/vectors.json byte-for-byte", () => {
+    const vectorsPath = resolve(import.meta.dirname, "../../../conformance/v1/vectors.json");
+    const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      genesisPrevHash: string;
+      canonicalDigests: Array<{
+        name: string;
+        domain: DigestDomain;
+        input: unknown;
+        expectedCanonical: string;
+        expectedSha256: string;
+      }>;
+      subjectRefs: {
+        masterSecret: string;
+        expectedPepper: string;
+        cases: Array<{ orgId: string; rawSubject: string; expectedSubjectRef: string }>;
+      };
+      warrants: {
+        secret: string;
+        valid: { claims: WarrantClaims; expectedToken: string; verifyNow: string };
+        invalidCases: Array<{
+          name: string;
+          token: string;
+          now: string;
+          expectedOrgId?: string;
+          expectedAgentId?: string;
+          expectedPayloadSha256?: string;
+          expectedReason: string;
+        }>;
+      };
+      receiptChains: {
+        valid: {
+          orgId: string;
+          expectedHeadSeq: number;
+          expectedHeadHash: string;
+          receipts: ReceiptRecord[];
+        };
+        invalidCases: Array<{
+          name: string;
+          expectedReason: string;
+          receipts: ReceiptRecord[];
+        }>;
+      };
+    };
 
-    const warrant = signWarrant(
-      {
-        warrantId: "war_01test00000000000000000000",
-        actionId: "act_01test00000000000000000000",
-        orgId: "org_01",
-        agentId: "agt_01",
-        action: "gorgias.note.add",
-        payloadSha256: payloadDigest,
-        issuedAt: "2026-12-13T12:00:00.000Z",
-        expiresAt: "2026-12-13T12:15:00.000Z",
-      },
-      "golden-vector-secret-at-least-32-bytes!!",
-    );
-    expect(warrant).toBe(
-      "war_v1.eyJhY3Rpb24iOiJnb3JnaWFzLm5vdGUuYWRkIiwiYWN0aW9uSWQiOiJhY3RfMDF0ZXN0MDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJhZ2VudElkIjoiYWd0XzAxIiwiZXhwaXJlc0F0IjoiMjAyNi0xMi0xM1QxMjoxNTowMC4wMDBaIiwiaXNzdWVkQXQiOiIyMDI2LTEyLTEzVDEyOjAwOjAwLjAwMFoiLCJvcmdJZCI6Im9yZ18wMSIsInBheWxvYWRTaGEyNTYiOiIxMjE4Yjk1NDU1ZmM2ODlmMjVhMmNlNDI0ZDNiYzkzNDg4YWVjM2UxNzM5ZTcxYmMyZGIwMjRmNGU3YzE3MmFmIiwid2FycmFudElkIjoid2FyXzAxdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0.eYtLqVhMG5uYQxV2GakSlvWWNZZNYlzms4x_8zCCRrA",
-    );
+    expect(vectors.genesisPrevHash).toBe(GENESIS_PREV_HASH);
 
-    const receipt = buildReceipt({
-      id: "rcpt_01test00000000000000000000",
-      orgId: "org_01",
-      seq: 1,
-      verb: "action.proposed",
-      actionId: "act_01test00000000000000000000",
-      actorType: "agent",
-      actorId: "agt_01",
-      payloadSha256: payloadDigest,
-      subjectRef: null,
-      body: { action: "gorgias.note.add" },
-      createdAt: "2026-12-13T12:00:00.000Z",
-      prevHash: GENESIS_PREV_HASH,
+    for (const c of vectors.canonicalDigests) {
+      expect(canonicalize(c.input), c.name).toBe(c.expectedCanonical);
+      expect(canonicalDigest(c.domain, c.input), c.name).toBe(c.expectedSha256);
+    }
+
+    const pepper = deriveSubjectPepper(vectors.subjectRefs.masterSecret);
+    expect(pepper).toBe(vectors.subjectRefs.expectedPepper);
+    for (const c of vectors.subjectRefs.cases) {
+      expect(hashSubjectRef(c.orgId, c.rawSubject, pepper)).toBe(c.expectedSubjectRef);
+    }
+
+    const validWarrant = vectors.warrants.valid;
+    const signed = signWarrant(validWarrant.claims, vectors.warrants.secret);
+    expect(signed).toBe(validWarrant.expectedToken);
+    expect(
+      verifyWarrantToken(signed, vectors.warrants.secret, {
+        now: new Date(validWarrant.verifyNow),
+        expectedOrgId: validWarrant.claims.orgId,
+        expectedAgentId: validWarrant.claims.agentId,
+        expectedPayloadSha256: validWarrant.claims.payloadSha256,
+      }),
+    ).toEqual({ ok: true, claims: validWarrant.claims });
+    for (const bad of vectors.warrants.invalidCases) {
+      const res = verifyWarrantToken(bad.token, vectors.warrants.secret, {
+        now: new Date(bad.now),
+        ...(bad.expectedOrgId !== undefined ? { expectedOrgId: bad.expectedOrgId } : {}),
+        ...(bad.expectedAgentId !== undefined ? { expectedAgentId: bad.expectedAgentId } : {}),
+        ...(bad.expectedPayloadSha256 !== undefined
+          ? { expectedPayloadSha256: bad.expectedPayloadSha256 }
+          : {}),
+      });
+      expect(res, bad.name).toEqual({ ok: false, reason: bad.expectedReason });
+    }
+
+    const validChain = vectors.receiptChains.valid;
+    for (const r of validChain.receipts) {
+      const rebuilt = buildReceipt({
+        id: r.id,
+        orgId: r.orgId,
+        seq: r.seq,
+        verb: r.verb,
+        actionId: r.actionId,
+        actorType: r.actorType,
+        actorId: r.actorId,
+        payloadSha256: r.payloadSha256,
+        subjectRef: r.subjectRef,
+        body: r.body,
+        createdAt: r.createdAt,
+        prevHash: r.prevHash,
+      });
+      expect(rebuilt).toEqual(r);
+    }
+    const chainCheck = verifyReceiptChain(validChain.receipts, {
+      expectedOrgId: validChain.orgId,
     });
-    expect(receipt.bodyDigest).toBe(
-      "83913e165af803dc47e52c4c6103169660fac68d10baf613321b3e0b5005ebdb",
-    );
-    expect(receipt.hash).toBe("7bc9f0f191c7c891d61ebd773e6801b8257e32f4357bfeb4d2f79ba3a4c28282");
+    expect(chainCheck.ok).toBe(true);
+    expect(chainCheck.headSeq).toBe(validChain.expectedHeadSeq);
+    expect(chainCheck.headHash).toBe(validChain.expectedHeadHash);
+
+    for (const bad of vectors.receiptChains.invalidCases) {
+      const res = verifyReceiptChain(bad.receipts);
+      expect(res.ok, bad.name).toBe(false);
+      expect(
+        res.errors.some((e) => e.reason === bad.expectedReason),
+        bad.name,
+      ).toBe(true);
+    }
   });
 });

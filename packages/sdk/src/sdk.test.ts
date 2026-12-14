@@ -181,9 +181,20 @@ describe("@archwayai/action-ledger", () => {
       fetch: mockFetch,
     });
     const list = await handleMcpRequest(ledger, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-    const names = (list.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    expect(list).not.toBeNull();
+    const names = (list!.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
     expect(names).toContain("action_ledger_propose");
     expect(names.some((n) => n.includes("approve") || n.includes("decide"))).toBe(false);
+
+    // MCP ping & notifications/initialized behavior for stdio clients
+    expect(await handleMcpRequest(ledger, { jsonrpc: "2.0", id: 9, method: "ping" })).toEqual({
+      jsonrpc: "2.0",
+      id: 9,
+      result: {},
+    });
+    expect(
+      await handleMcpRequest(ledger, { jsonrpc: "2.0", method: "notifications/initialized" }),
+    ).toBeNull();
 
     // Filtered by actionId (starts at seq=2, non-contiguous) must verify individual receipt hashes offline
     const filtered = await handleMcpRequest(ledger, {
@@ -192,8 +203,9 @@ describe("@archwayai/action-ledger", () => {
       method: "tools/call",
       params: { name: "action_ledger_receipts", arguments: { actionId: "act_filtered" } },
     });
+    expect(filtered).not.toBeNull();
     const parsed = JSON.parse(
-      (filtered.result as { content: Array<{ text: string }> }).content[0]!.text,
+      (filtered!.result as { content: Array<{ text: string }> }).content[0]!.text,
     ) as { offlineVerified: boolean };
     expect(parsed.offlineVerified).toBe(true);
   });

@@ -43,6 +43,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+      - name: Packed npm tarball consumer proof
+        run: pnpm pack:check
       - name: Postgres integration & tenant isolation suite
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test
