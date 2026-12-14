@@ -79,7 +79,7 @@ async function main() {
   const autoPreview = await ledger.preview(autoSpec);
   let autoResult:
     | { status: "succeeded"; actionId: string }
-    | { status: "skipped_policy_requires_approval"; reason: string }
+    | { status: "skipped_policy_requires_approval" | "skipped_policy_denied"; reason: string }
     | { status: "pending_approval"; actionId: string; approvalUrl: string };
   if (autoPreview.evaluation.decision === "auto") {
     const autoOut = await ledger.govern(autoSpec, async (warrant) => ({
@@ -96,7 +96,10 @@ async function main() {
           };
   } else {
     autoResult = {
-      status: "skipped_policy_requires_approval",
+      status:
+        autoPreview.evaluation.decision === "deny"
+          ? "skipped_policy_denied"
+          : "skipped_policy_requires_approval",
       reason: autoPreview.evaluation.reason,
     };
   }

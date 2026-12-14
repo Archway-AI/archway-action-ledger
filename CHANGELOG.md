@@ -4,6 +4,17 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-14
+
+### Added
+
+- **Cockpit `<ImpactPreview />` on `@archwayai/ui@^0.2.1`**: Wired deterministic pre-approval impact cards (`<DecisionCard artifact={<ImpactPreview />} />`) with strict zero-PII/phone/UUID/hash/ID-prefix scrubbing across eyebrow, headline, trust line, and impact metrics, fail-quiet 0-exception behavior, exact `packages/core` policy reason labels, ISO-4217 minor-unit currency formatting, and `#details-<id>` disclosure navigation.
+- **Vercel + Neon single-origin deployment kit**: Added Next.js 16 embedded route adapters (`/health`, `/api/auth/[...all]`, `/v1/[[...route]]`) with `VERCEL_ENV=preview` vs production origin resolution, unified `trustedOrigins` across Better Auth/CORS/CSRF, `disableSse` HTTP `204` serverless handling, sanitized `503` + `cache-control: no-store` init errors, `scripts/setup-app-role.sql` (non-superuser Neon-safe least-privilege `NOSUPERUSER NOBYPASSRLS` role setup with zero dollar-quote SQLi), `pnpm bootstrap:org`, `pnpm smoke:live`, `docs/deploy-vercel-neon.md`, and `.vercelignore`.
+
+### Fixed
+
+- **Neon PgBouncer `-pooler` compatibility & idle error resilience**: Removed PgBouncer-incompatible startup `statement_timeout` from `createPool()` (enforcing client `query_timeout` plus transaction-local `set_config('statement_timeout', '15000', true)` inside `withOrgTx`), added `pool.on("error", ...)` logging for scale-to-zero disconnects, removed forbidden HTTP/2 `connection: keep-alive` from SSE headers, made `bootstrapOrg` fully atomic inside `withOrgTx`, and failed closed on partial Slack bootstrap env vars.
+
 ## [0.1.2] - 2026-12-13
 
 ### Added
