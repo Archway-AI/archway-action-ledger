@@ -4,11 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import {
   DecisionCard,
   DeclineReasonPicker,
+  ImpactPreview,
   ReceiptAuditSection,
   type DeclineReasonCode,
 } from "@archwayai/ui/decision";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
 import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
+import { deriveImpactPreview, humanizePolicyReason } from "../../lib/impact-preview";
 
 export default function RequestsPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
@@ -297,6 +299,7 @@ export default function RequestsPage() {
               a.amountCents !== null && a.currency
                 ? ` · ${(a.amountCents / 100).toFixed(2)} ${a.currency}`
                 : "";
+            const impact = deriveImpactPreview(a);
             return (
               <div key={a.id} className="flex flex-col gap-2">
                 <DecisionCard
@@ -304,12 +307,8 @@ export default function RequestsPage() {
                   urgencyLabel={`${a.risk} risk`}
                   highRisk={a.risk === "high" || a.risk === "critical"}
                   headline={a.summary ?? `${a.action} on ${a.target}`}
-                  artifact={
-                    <pre className="overflow-x-auto rounded-md bg-ds-subtle p-3 text-xs text-ds-foreground">
-                      {JSON.stringify({ target: a.target, input: a.input }, null, 2)}
-                    </pre>
-                  }
-                  trustLine={`Policy: ${a.policyReason} · Digest locked (${a.payloadSha256.slice(0, 12)}…)`}
+                  artifact={<ImpactPreview {...impact} />}
+                  trustLine={`Policy: ${humanizePolicyReason(a.policyReason)} · Payload digest verified`}
                   primaryLabel="Approve & issue warrant"
                   onPrimary={() => void onApprove(a)}
                   declineLabel="Decline"
@@ -323,19 +322,24 @@ export default function RequestsPage() {
                     onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
                   >
                     {expandedId === a.id
-                      ? "Hide cryptographic proof"
-                      : "Inspect cryptographic proof"}
+                      ? "Hide cryptographic proof & payload"
+                      : "Inspect cryptographic proof & payload"}
                   </button>
                 </div>
                 {expandedId === a.id ? (
-                  <ReceiptAuditSection
-                    audit={{
-                      requestId: a.id,
-                      revision: 1,
-                      previewDigest: a.payloadSha256,
-                      policyBundle: a.policyReason,
-                    }}
-                  />
+                  <div id={`details-${a.id}`} className="flex flex-col gap-2">
+                    <ReceiptAuditSection
+                      audit={{
+                        requestId: a.id,
+                        revision: 1,
+                        previewDigest: a.payloadSha256,
+                        policyBundle: a.policyReason,
+                      }}
+                    />
+                    <pre className="overflow-x-auto rounded-md border border-ds-line bg-ds-subtle p-3 text-xs text-ds-foreground">
+                      {JSON.stringify({ target: a.target, input: a.input }, null, 2)}
+                    </pre>
+                  </div>
                 ) : null}
                 {decliningId === a.id ? (
                   <DeclineReasonPicker

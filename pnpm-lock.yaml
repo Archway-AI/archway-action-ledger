@@ -33,8 +33,8 @@ importers:
   apps/cockpit:
     dependencies:
       '@archwayai/ui':
-        specifier: ^0.2.0
-        version: 0.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@0.577.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        specifier: ^0.2.1
+        version: 0.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@0.577.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@tailwindcss/postcss':
         specifier: 4.3.3
         version: 4.3.3
@@ -166,8 +166,8 @@ packages:
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
 
-  '@archwayai/ui@0.2.0':
-    resolution: {integrity: sha512-ZVYzHBl2IoNiyLDbFLkArUUs09aWybk/lxQHlp422AJZNZf1eL+fYDtij9U5VGPRAT5tC4dO5A4xgNqS2/mL2Q==}
+  '@archwayai/ui@0.2.1':
+    resolution: {integrity: sha512-1ZwWsMYs9AjEByepplmNsVLA3C86ok+ptRlTgEQC6B3UFuhgE7hbwl4oasRiz5Jaa8aghNywvq5s9+QWwvpJ7w==}
     engines: {node: '>=22.6.0', pnpm: '>=10.0.0'}
     peerDependencies:
       lucide-react: '>=0.445 <2'
@@ -2617,7 +2617,7 @@ snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
 
-  '@archwayai/ui@0.2.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@0.577.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+  '@archwayai/ui@0.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@0.577.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
       clsx: 2.1.1
       radix-ui: 1.8.4(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

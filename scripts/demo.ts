@@ -140,7 +140,27 @@ async function main() {
       currency: "USD",
       agentName: "eve-cx-agent",
       summary: "Issue $125.00 USD refund on synthetic order #9912 (exceeds $50 auto cap)",
-      input: { orderId: "9912", amountCents: 12500, currency: "USD", reason: "late_delivery" },
+      input: {
+        orderId: "9912",
+        amountCents: 12500,
+        currency: "USD",
+        reason: "late_delivery",
+        impactPreview: {
+          scopeLabel: "Order #9912 refund replay",
+          metrics: [
+            {
+              label: "Refund amount",
+              value: "$125.00",
+              delta: "+$75 over auto cap",
+              tone: "warning",
+            },
+            { label: "Daily auto cap remaining", value: "$58.00", tone: "neutral" },
+          ],
+          exceptionsCount: 1,
+          exceptionsLabel: "1 spend-cap threshold exceeded ($50.00 auto limit)",
+          notice: "Deterministic preview bound inside canonical payload digest.",
+        },
+      },
     });
 
     const unk = await ledger.propose({
