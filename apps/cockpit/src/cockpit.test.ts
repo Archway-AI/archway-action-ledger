@@ -3,7 +3,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { CockpitAction } from "./lib/api";
-import { deriveImpactPreview } from "./lib/impact-preview";
+import {
+  deriveImpactPreview,
+  formatMoney,
+  humanizePolicyReason,
+  isSafeCardText,
+  projectDecisionCard,
+} from "./lib/impact-preview";
 
 const cockpitRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -53,15 +59,18 @@ describe("apps/cockpit invariants", () => {
     expect(css).toContain('@source "../../node_modules/@archwayai/ui/dist"');
   });
 
-  it("wires <ImpactPreview /> into DecisionCard without raw hashes on the card trustLine", () => {
+  it("wires <ImpactPreview />, card projection, hash-linked details, and disclosure a11y into RequestsPage", () => {
     const reqSrc = readFileSync(join(cockpitRoot, "src/app/requests/page.tsx"), "utf8");
     expect(reqSrc).toContain("ImpactPreview");
-    expect(reqSrc).toContain("artifact={<ImpactPreview {...impact} />}");
+    expect(reqSrc).toContain("projectDecisionCard");
+    expect(reqSrc).toContain("artifact={<ImpactPreview {...card.impact} />}");
+    expect(reqSrc).toContain("hashchange");
+    expect(reqSrc).toContain("aria-expanded={isExpanded}");
+    expect(reqSrc).toContain("aria-controls={isExpanded ? `details-${a.id}` : undefined}");
     expect(reqSrc).not.toMatch(/trustLine=\{[^}]*payloadSha256/);
   });
 
-  it("projects wedge impactPreview deterministically, stays fail-quiet on 0 exceptions, and strips PII/hashes", () => {
-    // 1. Valid wedge-provided impactPreview (bound inside canonical input) passes through cleanly
+  it("projects wedge impactPreview deterministically, stays fail-quiet on 0 exceptions, and enforces metric bounds", () => {
     const withWedge = deriveImpactPreview(
       makeAction({
         input: {
@@ -77,6 +86,7 @@ describe("apps/cockpit invariants", () => {
               },
               { label: "Refund amount", value: "duplicate-ignored" },
               { label: "Daily cap remaining", value: "$58.00", tone: "neutral" },
+              { label: "Invalid tone", value: "ok", tone: "toString" },
             ],
             exceptionsCount: 1,
             exceptionsLabel: "1 spend-cap threshold exceeded",
@@ -90,41 +100,92 @@ describe("apps/cockpit invariants", () => {
       metrics: [
         { label: "Refund amount", value: "$125.00", delta: "+$75 over cap", tone: "warning" },
         { label: "Daily cap remaining", value: "$58.00", tone: "neutral" },
+        { label: "Invalid tone", value: "ok" },
       ],
       exceptionsCount: 1,
       exceptionsLabel: "1 spend-cap threshold exceeded",
       notice: "Deterministic preview bound into digest.",
     });
 
-    // 2. Zero exceptions stay fail-quiet (exceptionsCount and exceptionsLabel omitted)
-    const zeroExc = deriveImpactPreview(
+    // Zero / negative / float / NaN / string exceptionsCount stay fail-quiet
+    for (const badCount of [0, -2, 1.5, Number.NaN, "2"]) {
+      const res = deriveImpactPreview(
+        makeAction({
+          input: {
+            impactPreview: {
+              scopeLabel: "Campaign audience check",
+              metrics: [{ label: "Recipients", value: "1,420", tone: "positive" }],
+              exceptionsCount: badCount,
+              exceptionsLabel: "Should stay hidden",
+            },
+          },
+        }),
+      );
+      expect(res.exceptionsCount).toBeUndefined();
+      expect(res.exceptionsLabel).toBeUndefined();
+    }
+
+    // Caps at 6 metrics and rejects malformed shapes cleanly back to deterministic fallback
+    const capped = deriveImpactPreview(
       makeAction({
         input: {
           impactPreview: {
-            scopeLabel: "Campaign audience check",
-            metrics: [{ label: "Recipients", value: "1,420", tone: "positive" }],
-            exceptionsCount: 0,
-            exceptionsLabel: "0 exceptions",
+            metrics: Array.from({ length: 10 }, (_, i) => ({
+              label: `Metric ${i + 1}`,
+              value: `${i + 1}`,
+            })),
           },
         },
       }),
     );
-    expect(zeroExc.exceptionsCount).toBeUndefined();
-    expect(zeroExc.exceptionsLabel).toBeUndefined();
+    expect(capped.metrics).toHaveLength(6);
 
-    // 3. Untrusted PII (email), raw hex hashes, and internal token/trace IDs are rejected safely
-    const tainted = deriveImpactPreview(
+    for (const malformed of [null, 42, "bad", [], { metrics: "not-array" }, { metrics: [] }]) {
+      const res = deriveImpactPreview(makeAction({ input: { impactPreview: malformed } }));
+      expect(res.metrics.some((m) => m.label === "Financial impact")).toBe(true);
+    }
+  });
+
+  it("scrubs emails, phone numbers, UUIDs, hashes, and all internal ID prefixes across the entire DecisionCard", () => {
+    const badSamples = [
+      "alice@example.com",
+      "+1-555-867-5309",
+      "(415) 555-0199",
+      "550e8400-e29b-41d4-a716-446655440000",
+      "0x1218b95455fc689f25a2ce424d3bc934",
+      "sha256_1218b95455fc689f25a2ce424d3bc934",
+      "war_v1.payload.signature1234",
+      "al_live_secretkey1234",
+      "al_dev_secretkey1234",
+      "org_01test0001",
+      "agt_eve_cx",
+      "act_01test0001",
+      "rcpt_01test0001",
+      "pol_01test0001",
+      "sw_01test0001",
+      "key_01test0001",
+      "dec_01test0001",
+    ];
+    for (const sample of badSamples) {
+      expect(isSafeCardText(sample, 128), sample).toBe(false);
+    }
+    // Safe dates, order refs, and amounts must pass
+    for (const ok of ["Order #9912", "2026-12-13", "$125.00", "+$75 over auto cap"]) {
+      expect(isSafeCardText(ok, 128), ok).toBe(true);
+    }
+
+    const projected = projectDecisionCard(
       makeAction({
         target: "customer:alice@example.com",
+        summary: "Refund +1-555-867-5309 for alice@example.com",
+        agentName: null,
+        agentId: "agt_eve_cx",
+        policyReason: "toString",
         input: {
           impactPreview: {
-            scopeLabel: "Hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            scopeLabel: "Hash 0x1218b95455fc689f25a2ce424d3bc934",
             metrics: [
               { label: "Customer", value: "alice@example.com" },
-              {
-                label: "Commit",
-                value: "1218b95455fc689f25a2ce424d3bc93488aec3e1739e71bc2db024f4e7c172af",
-              },
               { label: "Warrant", value: "war_v1.payload.signature1234" },
             ],
             notice: "Contact bob@example.com for rcpt_01test00000000000000000000",
@@ -132,11 +193,30 @@ describe("apps/cockpit invariants", () => {
         },
       }),
     );
-    // Falls back to deterministic metadata and replaces tainted email target
-    expect(tainted.scopeLabel).toBe("Governed action impact");
-    expect(
-      tainted.metrics.some((m) => m.label === "Financial impact" && m.value === "$125.00"),
-    ).toBe(true);
-    expect(JSON.stringify(tainted)).not.toMatch(/@|war_v1|rcpt_|[0-9a-f]{24,}/i);
+    expect(projected.eyebrow).toBe("shopify.refund.create · Agent · $125.00");
+    expect(projected.headline).toBe("Review shopify.refund.create");
+    expect(projected.trustLine).toBe("Policy: toString · Payload digest verified");
+    expect(projected.impact.scopeLabel).toBe("Governed action impact");
+    const serialized = JSON.stringify(projected);
+    expect(serialized).not.toMatch(/@|555-867-5309|agt_eve_cx|war_v1|rcpt_|0x[0-9a-f]{24}/i);
+  });
+
+  it("maps real packages/core policy.ts reasons and formats ISO-4217 minor units accurately", () => {
+    expect(humanizePolicyReason("policy_requires_approval")).toBe("Policy requires human sign-off");
+    expect(humanizePolicyReason("no_matching_policy_rule")).toBe(
+      "No matching policy rule (fail-closed)",
+    );
+    expect(humanizePolicyReason("critical_risk_floor")).toBe("Critical-risk approval floor");
+    expect(humanizePolicyReason("policy_rule_denied")).toBe("Blocked by policy rule");
+    expect(humanizePolicyReason("kill_switch_active:org")).toBe("Blocked by org kill switch");
+    expect(humanizePolicyReason("kill_switch_active:custom")).toBe("Blocked by active kill switch");
+    expect(humanizePolicyReason("toString")).toBe("toString");
+    expect(humanizePolicyReason("leaked_alice@example.com")).toBe("Human approval required");
+
+    expect(formatMoney(12500, "USD")).toBe("$125.00");
+    expect(formatMoney(1500, "JPY")).toBe("¥1,500");
+    expect(formatMoney(12500, "KWD")).toBe("KWD\u00a012.500");
+    expect(formatMoney(Number.NaN, "USD")).toBeNull();
+    expect(formatMoney(100, "INVALID")).toBeNull();
   });
 });
