@@ -23,3 +23,11 @@ It does **NOT** host product modules, run background SaaS execution workers, hol
 - CI wall time target: `< 90s` (hard ceiling `< 3 min`).
 - Public OSS only: zero private or SSH-keyed dependencies.
 - DCO sign-off (`git commit -s`) required on all commits.
+
+## Key Documentation & Verification Gates
+
+- Strategy, boundaries & roadmap: [`docs/architecture-and-roadmap.md`](docs/architecture-and-roadmap.md)
+- Consumer & MCP gateway integration guide: [`docs/integration-guide.md`](docs/integration-guide.md)
+- Single-origin Vercel + Neon production guide: [`docs/deploy-vercel-neon.md`](docs/deploy-vercel-neon.md)
+- Cross-language conformance vectors: [`conformance/v1/vectors.json`](conformance/v1/vectors.json) + `scripts/verify-conformance.py`
+- Run `pnpm verify` (typecheck, build, lint, format, unit + conformance tests, `budget:check`, `hygiene-check`) and `pnpm pack:check` before opening a PR.
