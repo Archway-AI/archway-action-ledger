@@ -849,5 +849,180 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const finalChain = await service.verifyOrgReceipts(orgA.orgId);
       expect(finalChain.ok).toBe(true);
     }, 30_000);
+
+    it("runs full HTTP + Better Auth + warrant + receipt lifecycle under a least-privilege NOSUPERUSER NOBYPASSRLS role", async () => {
+      const appRole = "al_app_runtime";
+      const appPass = "al-app-runtime-test-pass";
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${appRole}') THEN
+            CREATE ROLE ${appRole} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '${appPass}';
+          ELSE
+            ALTER ROLE ${appRole} WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '${appPass}';
+          END IF;
+        END $$;
+      `);
+      const dbNameRes = await pool.query<{ db: string }>(`SELECT current_database() AS db`);
+      await pool.query(`GRANT CONNECT ON DATABASE "${dbNameRes.rows[0]!.db}" TO ${appRole}`);
+      await pool.query(`GRANT USAGE ON SCHEMA public TO ${appRole}`);
+      await pool.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "user", "session", "account", "verification" TO ${appRole}`,
+      );
+      await pool.query(
+        `GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_receipts TO ${appRole}`,
+      );
+      await pool.query(
+        `GRANT SELECT, INSERT, UPDATE ON TABLE al_api_keys, al_policies, al_kill_switches, al_actions, al_warrants TO ${appRole}`,
+      );
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_api_key(TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_list_user_orgs(TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_member_role(TEXT, TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_slack_approver(TEXT, TEXT) FROM PUBLIC`);
+      await pool.query(
+        `GRANT EXECUTE ON FUNCTION al_lookup_api_key(TEXT), al_list_user_orgs(TEXT), al_lookup_member_role(TEXT, TEXT), al_lookup_slack_approver(TEXT, TEXT) TO ${appRole}`,
+      );
+
+      const runtimeUrl = new URL(TEST_DATABASE_URL!);
+      runtimeUrl.username = appRole;
+      runtimeUrl.password = appPass;
+      const runtimePool = createPool(runtimeUrl.toString());
+
+      try {
+        const runtimeAuth = createActionLedgerAuth({
+          pool: runtimePool,
+          origin: "http://localhost:4100/",
+          secret: AUTH_SECRET,
+          trustedOrigins: ["http://localhost:4100/", "http://localhost:4101/"],
+        });
+        const runtimeService = createActionLedgerService({
+          pool: runtimePool,
+          auth: runtimeAuth,
+          warrantSecret: WARRANT_SECRET,
+          cockpitOrigin: COCKPIT_ORIGIN,
+          slack: mockSlack,
+          now: () => fakeNow,
+        });
+        const runtimeApp = createApp({
+          auth: runtimeAuth,
+          service: runtimeService,
+          origin: "http://localhost:4100",
+          cockpitOrigin: COCKPIT_ORIGIN,
+          slackSigningSecret: SLACK_SECRET,
+        });
+
+        // 1. Human sign-in + /v1/me work under NOSUPERUSER NOBYPASSRLS
+        const loginRes = await runtimeApp.request("/api/auth/sign-in/email", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: COCKPIT_ORIGIN },
+          body: JSON.stringify({ email: "owner@acme.test", password: "password-12345678" }),
+        });
+        expect(loginRes.status).toBe(200);
+        const runtimeCookie = loginRes.headers
+          .getSetCookie()
+          .map((c) => c.split(";")[0])
+          .join("; ");
+
+        const meRes = await runtimeApp.request("/v1/me", { headers: { cookie: runtimeCookie } });
+        expect(meRes.status).toBe(200);
+        const meJson = (await meRes.json()) as { orgs: Array<{ id: string }> };
+        expect(meJson.orgs.some((o) => o.id === orgA.orgId)).toBe(true);
+
+        // 2. Agent propose -> human approve -> warrant verify -> complete -> receipts under al_app_runtime
+        const propRes = await runtimeApp.request("/v1/actions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+            "idempotency-key": "least-priv-flow-1",
+          },
+          body: JSON.stringify({
+            action: "gorgias.note.add",
+            target: "ticket:least-priv-1",
+            risk: "standard",
+            input: { ticketId: "lp1", body: "Least privilege proof" },
+          }),
+        });
+        expect(propRes.status).toBe(202);
+        const propJson = (await propRes.json()) as {
+          action: { id: string; payloadSha256: string };
+        };
+
+        const decRes = await runtimeApp.request(
+          `/v1/orgs/${orgA.orgId}/actions/${propJson.action.id}/decide`,
+          {
+            method: "POST",
+            headers: {
+              cookie: runtimeCookie,
+              origin: COCKPIT_ORIGIN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              verdict: "approve",
+              payloadSha256: propJson.action.payloadSha256,
+            }),
+          },
+        );
+        expect(decRes.status).toBe(200);
+
+        const pollRes = await runtimeApp.request(`/v1/actions/${propJson.action.id}`, {
+          headers: { authorization: `Bearer ${orgA.apiKey}` },
+        });
+        expect(pollRes.status).toBe(200);
+        const pollJson = (await pollRes.json()) as { warrant: string };
+        expect(pollJson.warrant).toMatch(/^war_v1\./);
+
+        const verifyRes = await runtimeApp.request("/v1/warrants/verify", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ warrant: pollJson.warrant }),
+        });
+        expect(verifyRes.status).toBe(200);
+
+        const compRes = await runtimeApp.request(`/v1/actions/${propJson.action.id}/complete`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            warrant: pollJson.warrant,
+            outcome: "succeeded",
+            providerRef: "lp_note_1",
+          }),
+        });
+        expect(compRes.status).toBe(200);
+
+        // 3. Cross-org read refused and direct un-scoped SQL returns 0 rows + blocks destructive DML
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgB.orgId}/actions`, {
+              headers: { cookie: runtimeCookie },
+            })
+          ).status,
+        ).toBe(404);
+        expect((await runtimePool.query(`SELECT id FROM al_actions`)).rows).toHaveLength(0);
+        await expect(runtimePool.query(`DELETE FROM al_actions`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(
+          runtimePool.query(`UPDATE al_decisions SET verdict = 'decline'`),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(runtimePool.query(`UPDATE al_receipts SET verb = 'tampered'`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(runtimePool.query(`DELETE FROM al_receipts`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(runtimePool.query(`TRUNCATE al_receipts`)).rejects.toThrow(
+          /permission denied/i,
+        );
+      } finally {
+        await runtimePool.end();
+      }
+    }, 30_000);
   },
 );

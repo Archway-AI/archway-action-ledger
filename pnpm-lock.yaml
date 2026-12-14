@@ -32,6 +32,9 @@ importers:
 
   apps/cockpit:
     dependencies:
+      '@archwayai/action-ledger-server':
+        specifier: workspace:*
+        version: link:../../packages/server
       '@archwayai/ui':
         specifier: ^0.2.1
         version: 0.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@0.577.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

@@ -122,10 +122,19 @@ export default function RequestsPage() {
     es.addEventListener("open", onOpen);
     es.addEventListener("message", onMessage);
     es.addEventListener("error", onError);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const fallbackTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 15_000);
     return () => {
       es.removeEventListener("open", onOpen);
       es.removeEventListener("message", onMessage);
       es.removeEventListener("error", onError);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(fallbackTimer);
       setLiveConnected(false);
       es.close();
     };
@@ -336,7 +345,16 @@ export default function RequestsPage() {
                     aria-expanded={isExpanded}
                     aria-controls={isExpanded ? `details-${a.id}` : undefined}
                     className="text-xs text-ds-muted underline"
-                    onClick={() => setExpandedId(isExpanded ? null : a.id)}
+                    onClick={() => {
+                      if (isExpanded && window.location.hash === `#details-${a.id}`) {
+                        window.history.replaceState(
+                          null,
+                          "",
+                          `${window.location.pathname}${window.location.search}`,
+                        );
+                      }
+                      setExpandedId(isExpanded ? null : a.id);
+                    }}
                   >
                     {isExpanded
                       ? "Hide cryptographic proof & payload"

@@ -219,4 +219,18 @@ describe("apps/cockpit invariants", () => {
     expect(formatMoney(Number.NaN, "USD")).toBeNull();
     expect(formatMoney(100, "INVALID")).toBeNull();
   });
+
+  it("fails closed with 503 when embedded server env vars are unset", async () => {
+    const { handleActionLedgerRequest } = await import("./lib/server-runtime");
+    const prevDb = process.env["DATABASE_URL"];
+    delete process.env["DATABASE_URL"];
+    try {
+      const res = await handleActionLedgerRequest(new Request("http://localhost:4101/health"));
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { code: string };
+      expect(body.code).toBe("embedded_server_not_configured");
+    } finally {
+      if (prevDb !== undefined) process.env["DATABASE_URL"] = prevDb;
+    }
+  });
 });

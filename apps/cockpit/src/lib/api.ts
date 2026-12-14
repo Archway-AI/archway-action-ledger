@@ -1,7 +1,14 @@
 import type { DeclineReasonCode } from "@archwayai/ui/decision";
 
-export const ACTION_LEDGER_URL =
-  process.env["NEXT_PUBLIC_ACTION_LEDGER_URL"] ?? "http://localhost:4100";
+function resolveActionLedgerUrl(): string {
+  const raw = process.env["NEXT_PUBLIC_ACTION_LEDGER_URL"];
+  if (raw === undefined) return "http://localhost:4100";
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "same-origin") return "";
+  return trimmed.replace(/\/+$/, "");
+}
+
+export const ACTION_LEDGER_URL = resolveActionLedgerUrl();
 
 export interface MeResponse {
   user: { userId: string; email: string; name: string };
