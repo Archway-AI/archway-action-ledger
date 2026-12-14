@@ -57,6 +57,9 @@ jobs:
           if [ -n "$NPM_TOKEN" ]; then
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > ~/.npmrc
           fi
+          PACK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PACK_DIR"' EXIT
+          echo "Using npm $(npm --version) (OIDC URL present: $([ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && echo yes || echo no))"
           for pkg in packages/core packages/server packages/sdk; do
             name=$(node -p "JSON.parse(require('node:fs').readFileSync('$pkg/package.json', 'utf8')).name")
             version=$(node -p "JSON.parse(require('node:fs').readFileSync('$pkg/package.json', 'utf8')).version")
@@ -66,10 +69,12 @@ jobs:
               echo "Skipping ${name}@${version} (already published on registry.npmjs.org)"
               continue
             fi
-            echo "=== Publishing ${name}@${version} ($pkg) ==="
+            echo "=== Packing ${name}@${version} ($pkg) ==="
+            tarball=$(cd "$pkg" && pnpm pack --pack-destination "$PACK_DIR" | tail -n 1)
+            echo "=== Publishing ${name}@${version} ($tarball) via native npm CLI ==="
             if [ "$DRY_RUN" = "true" ]; then
-              (cd "$pkg" && pnpm publish --access public --no-git-checks --dry-run)
+              npm publish "$tarball" --access public --registry https://registry.npmjs.org --dry-run
             else
-              (cd "$pkg" && pnpm publish --access public --no-git-checks --provenance)
+              npm publish "$tarball" --access public --provenance --registry https://registry.npmjs.org --loglevel verbose
             fi
           done
