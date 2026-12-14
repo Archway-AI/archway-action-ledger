@@ -36,7 +36,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
     const pool = createPool(TEST_DATABASE_URL!);
     const slackUpdates: Array<Record<string, unknown>> = [];
     const mockSlack: SlackNotifier = {
-      postApprovalCard: vi.fn(async () => ({ channel: "C_APPROVALS", ts: "1765000000.000100" })),
+      postApprovalCard: vi.fn(async (p) => ({ channel: p.channelId, ts: "1765000000.000100" })),
       updateDecisionCard: vi.fn(async (p) => {
         slackUpdates.push(p as unknown as Record<string, unknown>);
       }),
@@ -848,6 +848,348 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // Org A chain remains 100% valid including api_key.created + api_key.revoked
       const finalChain = await service.verifyOrgReceipts(orgA.orgId);
       expect(finalChain.ok).toBe(true);
+    }, 30_000);
+
+    it("runs full HTTP + Better Auth + bootstrapOrg + controls + Slack + warrant + receipt lifecycle under a least-privilege NOSUPERUSER NOBYPASSRLS role", async () => {
+      const neonOwnerRole = "al_neon_owner_test";
+      const neonOwnerPass = "al-neon-owner-test-pass-1234";
+      const appRole = "al_app_runtime";
+      // Deliberately includes `$do$` and quotes to prove zero dollar-quote SQLi breakout
+      const appPass = "al$do$app'runtime-test-pass-2026!";
+
+      // 0. Create simulated Neon non-superuser owner role (NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS)
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${neonOwnerRole}') THEN
+            CREATE ROLE ${neonOwnerRole} LOGIN NOSUPERUSER BYPASSRLS CREATEDB CREATEROLE PASSWORD '${neonOwnerPass}';
+          ELSE
+            ALTER ROLE ${neonOwnerRole} WITH LOGIN NOSUPERUSER BYPASSRLS CREATEDB CREATEROLE PASSWORD '${neonOwnerPass}';
+          END IF;
+        END $$;
+      `);
+      const dbNameRes = await pool.query<{ db: string }>(`SELECT current_database() AS db`);
+      await pool.query(`GRANT CONNECT ON DATABASE "${dbNameRes.rows[0]!.db}" TO ${neonOwnerRole}`);
+      // Ensure clean slate so neonOwnerRole owns creation (granting ADMIN OPTION as on Neon)
+      await pool.query(`DROP OWNED BY ${appRole}`).catch(() => {});
+      await pool.query(`DROP ROLE IF EXISTS ${appRole}`);
+
+      const neonOwnerUrl = new URL(TEST_DATABASE_URL!);
+      neonOwnerUrl.username = neonOwnerRole;
+      neonOwnerUrl.password = neonOwnerPass;
+      const neonOwnerPool = createPool(neonOwnerUrl.toString());
+      try {
+        const execSafeRoleDo = async (targetRole: string, targetPass: string) => {
+          const stmtRes = await neonOwnerPool.query<{ sql: string }>(
+            `SELECT format(
+              'DO %L;',
+              format(
+                'DECLARE
+                   r RECORD;
+                   v_role TEXT := %L;
+                   v_pass TEXT := %L;
+                 BEGIN
+                   IF v_pass IS NULL OR length(trim(v_pass)) < 16 THEN
+                     RAISE EXCEPTION ''app_password must be >= 16 chars'';
+                   END IF;
+                   SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole INTO r FROM pg_roles WHERE rolname = v_role;
+                   IF NOT FOUND THEN
+                     EXECUTE format(''CREATE ROLE %%I LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD %%L'', v_role, v_pass);
+                   ELSE
+                     IF r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole THEN
+                       RAISE EXCEPTION ''Existing role %% has forbidden elevated privileges'', v_role;
+                     END IF;
+                     EXECUTE format(''ALTER ROLE %%I WITH LOGIN PASSWORD %%L'', v_role, v_pass);
+                   END IF;
+                 END;',
+                $1::text, $2::text
+              )
+            ) AS sql`,
+            [targetRole, targetPass],
+          );
+          await neonOwnerPool.query(stmtRes.rows[0]!.sql);
+        };
+
+        // First run creates role as non-superuser Neon owner; second run proves idempotent ALTER ROLE succeeds
+        await execSafeRoleDo(appRole, appPass);
+        await execSafeRoleDo(appRole, appPass);
+
+        // Elevated existing role must be refused
+        await expect(execSafeRoleDo(neonOwnerRole, appPass)).rejects.toThrow(
+          /forbidden elevated privileges/i,
+        );
+      } finally {
+        await neonOwnerPool.end();
+      }
+
+      await pool.query(`GRANT CONNECT ON DATABASE "${dbNameRes.rows[0]!.db}" TO ${appRole}`);
+      await pool.query(`GRANT USAGE ON SCHEMA public TO ${appRole}`);
+      await pool.query(
+        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_warrants, al_receipts FROM PUBLIC`,
+      );
+      await pool.query(
+        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_warrants, al_receipts FROM ${appRole}`,
+      );
+      await pool.query(
+        `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "user", "session", "account", "verification" TO ${appRole}`,
+      );
+      await pool.query(
+        `GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_receipts TO ${appRole}`,
+      );
+      await pool.query(
+        `GRANT SELECT, INSERT, UPDATE ON TABLE al_api_keys, al_policies, al_kill_switches, al_actions, al_warrants TO ${appRole}`,
+      );
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_api_key(TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_list_user_orgs(TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_member_role(TEXT, TEXT) FROM PUBLIC`);
+      await pool.query(`REVOKE ALL ON FUNCTION al_lookup_slack_approver(TEXT, TEXT) FROM PUBLIC`);
+      await pool.query(
+        `GRANT EXECUTE ON FUNCTION al_lookup_api_key(TEXT), al_list_user_orgs(TEXT), al_lookup_member_role(TEXT, TEXT), al_lookup_slack_approver(TEXT, TEXT) TO ${appRole}`,
+      );
+
+      const runtimeUrl = new URL(TEST_DATABASE_URL!);
+      runtimeUrl.username = appRole;
+      runtimeUrl.password = appPass;
+      const runtimePool = createPool(runtimeUrl.toString());
+
+      try {
+        const previewOrigin = "https://preview-deploy.example.test";
+        const runtimeAuth = createActionLedgerAuth({
+          pool: runtimePool,
+          origin: "http://localhost:4100/",
+          secret: AUTH_SECRET,
+          trustedOrigins: ["http://localhost:4100/", "http://localhost:4101/", previewOrigin],
+        });
+        const runtimeService = createActionLedgerService({
+          pool: runtimePool,
+          auth: runtimeAuth,
+          warrantSecret: WARRANT_SECRET,
+          cockpitOrigin: COCKPIT_ORIGIN,
+          slack: mockSlack,
+          now: () => fakeNow,
+        });
+        const runtimeApp = createApp({
+          auth: runtimeAuth,
+          service: runtimeService,
+          origin: "http://localhost:4100",
+          cockpitOrigin: COCKPIT_ORIGIN,
+          trustedOrigins: [previewOrigin],
+          disableSse: true,
+          slackSigningSecret: SLACK_SECRET,
+        });
+
+        // 1. Atomic bootstrapOrg works directly under NOSUPERUSER NOBYPASSRLS
+        const orgC = await runtimeService.bootstrapOrg({
+          slug: "gamma-lp",
+          name: "Gamma Least Priv",
+          ownerEmail: "owner@gamma.test",
+          ownerPassword: "password-gamma-123456",
+          ownerName: "Gamma Owner",
+          slackChannelId: "C_GAMMA",
+          slackTeamId: "T_GAMMA",
+          ownerSlackUserId: "U_GAMMA_OWNER",
+        });
+        expect(orgC.apiKey).toMatch(/^al_dev_/);
+
+        // 2. Human sign-in + /v1/me + secondary trustedOrigin CSRF + serverless SSE 204
+        const loginRes = await runtimeApp.request("/api/auth/sign-in/email", {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: previewOrigin },
+          body: JSON.stringify({ email: "owner@gamma.test", password: "password-gamma-123456" }),
+        });
+        expect(loginRes.status).toBe(200);
+        const runtimeCookie = loginRes.headers
+          .getSetCookie()
+          .map((c) => c.split(";")[0])
+          .join("; ");
+
+        const meRes = await runtimeApp.request("/v1/me", { headers: { cookie: runtimeCookie } });
+        expect(meRes.status).toBe(200);
+        const meJson = (await meRes.json()) as { orgs: Array<{ id: string }> };
+        expect(meJson.orgs.some((o) => o.id === orgC.orgId)).toBe(true);
+
+        // Serverless SSE disables cleanly with 204 after auth check (and rejects cross-org with 404)
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgC.orgId}/events`, {
+              headers: { cookie: runtimeCookie, origin: previewOrigin },
+            })
+          ).status,
+        ).toBe(204);
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgB.orgId}/events`, {
+              headers: { cookie: runtimeCookie },
+            })
+          ).status,
+        ).toBe(404);
+
+        // 3. Controls (policy update, kill-switch engage/release, API key mint/revoke) under al_app_runtime + previewOrigin
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgC.orgId}/policy`, {
+              method: "PUT",
+              headers: {
+                cookie: runtimeCookie,
+                origin: previewOrigin,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                rules: [
+                  { action: "gorgias.note.add", mode: "require_approval" },
+                  { action: "*", mode: "require_approval" },
+                ],
+              }),
+            })
+          ).status,
+        ).toBe(200);
+
+        const swRes = await runtimeApp.request(`/v1/orgs/${orgC.orgId}/kill-switches`, {
+          method: "POST",
+          headers: {
+            cookie: runtimeCookie,
+            origin: previewOrigin,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ scope: "action", target: "test.noop", reason: "lp test" }),
+        });
+        expect(swRes.status).toBe(201);
+        const swJson = (await swRes.json()) as { id: string };
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgC.orgId}/kill-switches/${swJson.id}`, {
+              method: "DELETE",
+              headers: { cookie: runtimeCookie, origin: previewOrigin },
+            })
+          ).status,
+        ).toBe(200);
+
+        const keyRes = await runtimeApp.request(`/v1/orgs/${orgC.orgId}/api-keys`, {
+          method: "POST",
+          headers: {
+            cookie: runtimeCookie,
+            origin: previewOrigin,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ name: "temp-key", agentId: "agt_temp", env: "dev" }),
+        });
+        expect(keyRes.status).toBe(201);
+        const keyJson = (await keyRes.json()) as { id: string };
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgC.orgId}/api-keys/${keyJson.id}`, {
+              method: "DELETE",
+              headers: { cookie: runtimeCookie, origin: previewOrigin },
+            })
+          ).status,
+        ).toBe(200);
+
+        // 4. Agent propose -> Slack Model D approve -> warrant verify -> complete -> receipts under al_app_runtime
+        const propRes = await runtimeApp.request("/v1/actions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgC.apiKey}`,
+            "content-type": "application/json",
+            "idempotency-key": "least-priv-flow-1",
+          },
+          body: JSON.stringify({
+            action: "gorgias.note.add",
+            target: "ticket:least-priv-1",
+            risk: "standard",
+            input: { ticketId: "lp1", body: "Least privilege proof" },
+          }),
+        });
+        expect(propRes.status).toBe(202);
+        const propJson = (await propRes.json()) as {
+          action: { id: string; payloadSha256: string };
+        };
+
+        const slackApprove = signSlackPayload(SLACK_SECRET, {
+          type: "block_actions",
+          team: { id: "T_GAMMA" },
+          channel: { id: "C_GAMMA" },
+          message: { ts: "1765000000.000100" },
+          user: { id: "U_GAMMA_OWNER" },
+          actions: [
+            {
+              action_id: "archway_approve",
+              value: JSON.stringify({
+                orgId: orgC.orgId,
+                actionId: propJson.action.id,
+                payloadSha256: propJson.action.payloadSha256,
+              }),
+            },
+          ],
+        });
+        const slackRes = await runtimeApp.request("/v1/webhooks/slack", {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-slack-request-timestamp": slackApprove.ts,
+            "x-slack-signature": slackApprove.sig,
+          },
+          body: slackApprove.rawBody,
+        });
+        expect(slackRes.status).toBe(200);
+
+        const pollRes = await runtimeApp.request(`/v1/actions/${propJson.action.id}`, {
+          headers: { authorization: `Bearer ${orgC.apiKey}` },
+        });
+        expect(pollRes.status).toBe(200);
+        const pollJson = (await pollRes.json()) as { warrant: string };
+        expect(pollJson.warrant).toMatch(/^war_v1\./);
+
+        const verifyRes = await runtimeApp.request("/v1/warrants/verify", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgC.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ warrant: pollJson.warrant }),
+        });
+        expect(verifyRes.status).toBe(200);
+
+        const compRes = await runtimeApp.request(`/v1/actions/${propJson.action.id}/complete`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgC.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            warrant: pollJson.warrant,
+            outcome: "succeeded",
+            providerRef: "lp_note_1",
+          }),
+        });
+        expect(compRes.status).toBe(200);
+
+        // 5. Cross-org read refused and direct un-scoped SQL returns 0 rows + blocks destructive DML
+        expect(
+          (
+            await runtimeApp.request(`/v1/orgs/${orgB.orgId}/actions`, {
+              headers: { cookie: runtimeCookie },
+            })
+          ).status,
+        ).toBe(404);
+        expect((await runtimePool.query(`SELECT id FROM al_actions`)).rows).toHaveLength(0);
+        await expect(runtimePool.query(`DELETE FROM al_actions`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(
+          runtimePool.query(`UPDATE al_decisions SET verdict = 'decline'`),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(runtimePool.query(`UPDATE al_receipts SET verb = 'tampered'`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(runtimePool.query(`DELETE FROM al_receipts`)).rejects.toThrow(
+          /permission denied/i,
+        );
+        await expect(runtimePool.query(`TRUNCATE al_receipts`)).rejects.toThrow(
+          /permission denied/i,
+        );
+      } finally {
+        await runtimePool.end();
+      }
     }, 30_000);
   },
 );

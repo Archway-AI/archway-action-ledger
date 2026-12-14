@@ -22,13 +22,21 @@ function resolveMigrationSql(): string {
 }
 
 export function createPool(databaseUrl: string, max = 10): pg.Pool {
-  return new pg.Pool({
+  // Avoid startup `statement_timeout` (rejected by Neon/PgBouncer `-pooler` endpoints);
+  // enforce client-side `query_timeout` plus transaction-local `statement_timeout` inside `withOrgTx`.
+  const pool = new pg.Pool({
     connectionString: databaseUrl,
     max,
     connectionTimeoutMillis: 10_000,
-    statement_timeout: 15_000,
+    query_timeout: 15_000,
+    idleTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
     application_name: "archway-action-ledger",
   });
+  pool.on("error", (err) => {
+    console.error("[action-ledger] idle pg client error:", err.message);
+  });
+  return pool;
 }
 
 export async function runMigrations(pool: pg.Pool): Promise<void> {
@@ -58,7 +66,10 @@ export async function withOrgTx<T>(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
+    await client.query(
+      "SELECT set_config('statement_timeout', '15000', true), set_config('app.org_id', $1, true)",
+      [orgId],
+    );
     const out = await fn(client);
     await client.query("COMMIT");
     return out;

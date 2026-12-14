@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "turbo run build",
-    "typecheck": "turbo run typecheck",
+    "typecheck": "turbo run typecheck && tsc --noEmit",
     "lint": "oxlint && prettier --check .",
     "format": "prettier --write .",
     "test": "turbo run build && turbo run test",
@@ -24,7 +24,9 @@
     "pack:check": "pnpm build && node scripts/pack-check.ts",
     "dco:check": "node scripts/dco-check.ts",
     "dev": "pnpm --filter @archwayai/action-ledger build && node packages/sdk/dist/cli.mjs dev",
-    "dev:demo": "pnpm --filter @archwayai/action-ledger-server... build && pnpm --filter @archwayai/action-ledger build && node scripts/demo.ts"
+    "dev:demo": "pnpm --filter @archwayai/action-ledger-server... build && pnpm --filter @archwayai/action-ledger build && node scripts/demo.ts",
+    "bootstrap:org": "pnpm --filter @archwayai/action-ledger-server... build && node scripts/bootstrap-org.ts",
+    "smoke:live": "pnpm --filter @archwayai/action-ledger... build && node scripts/live-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

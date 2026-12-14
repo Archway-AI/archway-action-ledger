@@ -23,7 +23,10 @@ export interface AppOptions {
   readonly service: ActionLedgerService;
   readonly cockpitOrigin: string;
   readonly origin?: string;
+  readonly trustedOrigins?: readonly string[];
   readonly slackSigningSecret?: string;
+  /** Disable long-lived SSE streams on serverless runtimes (returns 204 after auth check). */
+  readonly disableSse?: boolean;
 }
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
@@ -145,7 +148,7 @@ export function createApp(opts: AppOptions) {
   const app = new Hono();
   const normalizedCockpitOrigin = new URL(opts.cockpitOrigin).origin;
   const trustedOrigins = new Set(
-    [normalizedCockpitOrigin, opts.origin]
+    [normalizedCockpitOrigin, opts.origin, ...(opts.trustedOrigins ?? [])]
       .filter((o): o is string => Boolean(o))
       .map((o) => new URL(o).origin),
   );
@@ -153,7 +156,8 @@ export function createApp(opts: AppOptions) {
   app.use(
     "*",
     cors({
-      origin: normalizedCockpitOrigin,
+      origin: (reqOrigin) =>
+        reqOrigin && trustedOrigins.has(reqOrigin) ? reqOrigin : normalizedCockpitOrigin,
       credentials: true,
       allowHeaders: ["content-type", "authorization", "idempotency-key"],
       allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -471,6 +475,19 @@ export function createApp(opts: AppOptions) {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
     await opts.service.assertHumanMember(human, orgId);
+    if (opts.disableSse) {
+      // Per WHATWG HTML spec, HTTP 204 tells EventSource not to reconnect (avoids serverless timeout storms).
+      const reqOrigin = c.req.header("origin");
+      const headers: Record<string, string> = {
+        "cache-control": "no-store",
+        [ARCHWAY_VERSION_HEADER]: ARCHWAY_API_VERSION,
+      };
+      if (reqOrigin && trustedOrigins.has(reqOrigin)) {
+        headers["access-control-allow-origin"] = reqOrigin;
+        headers["access-control-allow-credentials"] = "true";
+      }
+      return new Response(null, { status: 204, headers });
+    }
     let cleanupRef: (() => void) | null = null;
     const stream = new ReadableStream({
       start(controller) {
@@ -522,7 +539,7 @@ export function createApp(opts: AppOptions) {
     const sseHeaders: Record<string, string> = {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
-      connection: "keep-alive",
+      "x-accel-buffering": "no",
       [ARCHWAY_VERSION_HEADER]: ARCHWAY_API_VERSION,
     };
     if (reqOrigin && trustedOrigins.has(reqOrigin)) {
