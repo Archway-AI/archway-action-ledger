@@ -1,6 +1,6 @@
 {
   "name": "archway-action-ledger",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Archway Action Ledger: Hook-in approvals, spend caps, kill switches, single-use warrants, and verifiable receipts for AI agents.",
   "license": "Apache-2.0",
@@ -17,8 +17,11 @@
     "format": "prettier --write .",
     "test": "turbo run build && turbo run test",
     "test:pg": "pnpm --filter @archwayai/action-ledger-server test:pg",
-    "verify": "pnpm budget:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test",
+    "verify": "pnpm budget:check && pnpm hygiene:check && pnpm conformance:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test",
     "budget:check": "node scripts/budget-check.ts",
+    "hygiene:check": "node scripts/hygiene-check.ts",
+    "conformance:check": "python3 scripts/verify-conformance.py",
+    "pack:check": "pnpm build && node scripts/pack-check.ts",
     "dco:check": "node scripts/dco-check.ts",
     "dev": "pnpm --filter @archwayai/action-ledger build && node packages/sdk/dist/cli.mjs dev",
     "dev:demo": "pnpm --filter @archwayai/action-ledger-server... build && pnpm --filter @archwayai/action-ledger build && node scripts/demo.ts"

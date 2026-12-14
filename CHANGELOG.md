@@ -4,6 +4,18 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-13
+
+### Added
+
+- **Cross-language conformance suite (`conformance/v1/vectors.json`)**: Shipped language-agnostic JSON test vectors for RFC 8785 (JCS) canonicalization (including UTF-16 code-unit key sorting), domain-separated SHA-256 digests, keyed `subjectRef` HMACs, signed `war_v1` execution warrants, and multi-entry hash-chained receipt verification (positive and tamper negatives), verified in CI by both TypeScript (`core.test.ts`) and a zero-dependency Python 3 reference verifier (`scripts/verify-conformance.py`).
+- **Automated `pnpm pack:check` & clean-room hygiene gate**: Added `scripts/hygiene-check.ts` into `pnpm verify` (enforcing zero local paths, zero private scopes/CGNAT IPs, SHA-pinned Actions with `persist-credentials: false`, byte-identical per-package `LICENSE`/`NOTICE`, and version parity) and promoted strict tarball consumer verification (`scripts/pack-check.ts`, `skipLibCheck: false`, zero `@types/pg`, CLI `verify-receipt`) into CI and `release.yml`.
+- **Stdio MCP CLI & Official MCP Registry metadata**: Added `action-ledger mcp` stdio JSON-RPC 2.0 loop (`ping`, `notifications/initialized`, `initialize`, `tools/list`, `tools/call`), `packages/sdk/server.json` (`io.github.Archway-AI/action-ledger`), `mcpName` in `@archwayai/action-ledger`, and `.github/workflows/publish-mcp-registry.yml` (OIDC publish).
+
+### Fixed
+
+- **Cockpit `/requests` deep-linked actionable cards**: Preserved Approve/Decline/Reconcile controls when deep-linking (`?org=&action=`) to an actionable `pending_approval` or `outcome_unknown` action outside the initial 500-row slice.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import {
   verifyReceiptChain,
   verifyReceiptRecord,
   type ReceiptRecord,
 } from "@archwayai/action-ledger-core";
 import { createActionLedger } from "./client.ts";
+import { handleMcpRequest, type JsonRpcRequest } from "./mcp.ts";
 
 /**
  * `action-ledger` CLI — agent-first (`--json`) and human-friendly governance CLI.
@@ -24,6 +26,7 @@ Usage:
   action-ledger verify-receipt <file.json>  Verify a receipt bundle completely offline
   action-ledger status <actionId>           Fetch action state (needs ACTION_LEDGER_URL + ACTION_LEDGER_API_KEY)
   action-ledger receipts [--action <id>]    Fetch & verify receipt chain
+  action-ledger mcp                         Run the agent-safe JSON-RPC 2.0 MCP server over stdio
   action-ledger dev                         Show quickstart commands for local Postgres + server + Cockpit
 `);
 }
@@ -109,6 +112,39 @@ async function main() {
       offline.headHash === res.verification.headHash;
     console.log(JSON.stringify({ ...res, offline, completeMatch }, null, 2));
     if (!completeMatch) process.exit(1);
+    return;
+  }
+
+  if (cmd === "mcp") {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        process.stdout.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
+        );
+        continue;
+      }
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof (parsed as { method?: unknown }).method !== "string"
+      ) {
+        process.stdout.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } })}\n`,
+        );
+        continue;
+      }
+      const req = parsed as JsonRpcRequest;
+      const response = await handleMcpRequest(ledger, req);
+      if (response !== null && req.id !== undefined) {
+        process.stdout.write(`${JSON.stringify(response)}\n`);
+      }
+    }
     return;
   }
 

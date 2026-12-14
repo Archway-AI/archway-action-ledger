@@ -38,10 +38,14 @@ const refundTool = governedTool(rawRefundTool, {
 });
 ```
 
-## Offline Receipt Verification CLI
+## Offline Receipt Verification & Stdio MCP Server
 
 ```bash
+# Verify a receipt bundle completely offline
 npx @archwayai/action-ledger verify-receipt receipts.json
+
+# Start the agent-safe JSON-RPC 2.0 MCP server over stdio
+ACTION_LEDGER_URL=http://localhost:4100 ACTION_LEDGER_API_KEY=al_live_... npx @archwayai/action-ledger mcp
 ```
 
 Also re-exports `verifyWarrantToken`, `verifyReceiptChain`, `verifyReceiptRecord`, and `canonicalDigest` directly from `@archwayai/action-ledger`.

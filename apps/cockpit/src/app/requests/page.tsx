@@ -50,7 +50,15 @@ export default function RequestsPage() {
       if (requestedAction && !combined.has(requestedAction)) {
         try {
           const single = await cockpitApi.getAction(targetOrg, requestedAction);
-          setFocusedAction(single.action);
+          if (
+            single.action.status === "pending_approval" ||
+            single.action.status === "outcome_unknown"
+          ) {
+            combined.set(single.action.id, single.action);
+            setFocusedAction(null);
+          } else {
+            setFocusedAction(single.action);
+          }
         } catch {
           setFocusedAction(null);
         }
