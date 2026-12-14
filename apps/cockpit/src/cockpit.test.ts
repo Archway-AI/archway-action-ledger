@@ -220,17 +220,78 @@ describe("apps/cockpit invariants", () => {
     expect(formatMoney(100, "INVALID")).toBeNull();
   });
 
-  it("fails closed with 503 when embedded server env vars are unset", async () => {
+  it("uses literal dot notation for NEXT_PUBLIC_ACTION_LEDGER_URL so Next.js inlines it in client bundles", () => {
+    const apiSrc = readFileSync(join(cockpitRoot, "src/lib/api.ts"), "utf8");
+    expect(apiSrc).toContain("process.env.NEXT_PUBLIC_ACTION_LEDGER_URL");
+    expect(apiSrc).not.toContain('process.env["NEXT_PUBLIC_ACTION_LEDGER_URL"]');
+  });
+
+  it("resolves Vercel Preview vs Production origins cleanly without Production shadowing Preview", async () => {
+    const { resolveRuntimeOrigins } = await import("./lib/server-runtime");
+
+    const preview = resolveRuntimeOrigins({
+      VERCEL_ENV: "preview",
+      VERCEL_PROJECT_PRODUCTION_URL: "ledger.example.com",
+      VERCEL_BRANCH_URL: "action-ledger-git-feat.vercel.app",
+      VERCEL_URL: "action-ledger-abc123.vercel.app",
+    });
+    expect(preview.origin).toBe("https://action-ledger-git-feat.vercel.app");
+    expect(preview.cockpitOrigin).toBe("https://action-ledger-git-feat.vercel.app");
+    expect(preview.trustedOrigins).toContain("https://action-ledger-git-feat.vercel.app");
+    expect(preview.trustedOrigins).toContain("https://action-ledger-abc123.vercel.app");
+    expect(preview.trustedOrigins).not.toContain("https://ledger.example.com");
+
+    const prod = resolveRuntimeOrigins({
+      VERCEL_ENV: "production",
+      VERCEL_PROJECT_PRODUCTION_URL: "ledger.example.com",
+      VERCEL_URL: "action-ledger-prod123.vercel.app",
+    });
+    expect(prod.origin).toBe("https://ledger.example.com");
+    expect(prod.cockpitOrigin).toBe("https://ledger.example.com");
+    expect(prod.trustedOrigins).toEqual(["https://ledger.example.com"]);
+
+    const explicit = resolveRuntimeOrigins({
+      VERCEL_ENV: "preview",
+      ACTION_LEDGER_ORIGIN: "https://api.example.com/",
+      COCKPIT_ORIGIN: "https://app.example.com/",
+      VERCEL_URL: "action-ledger-abc123.vercel.app",
+    });
+    expect(explicit.origin).toBe("https://api.example.com");
+    expect(explicit.cockpitOrigin).toBe("https://app.example.com");
+    expect(explicit.trustedOrigins).toContain("https://api.example.com");
+    expect(explicit.trustedOrigins).toContain("https://app.example.com");
+    expect(explicit.trustedOrigins).toContain("https://action-ledger-abc123.vercel.app");
+  });
+
+  it("fails closed with 503 + no-store when embedded server env vars are unset or invalid", async () => {
     const { handleActionLedgerRequest } = await import("./lib/server-runtime");
     const prevDb = process.env["DATABASE_URL"];
+    const prevAuth = process.env["ACTION_LEDGER_AUTH_SECRET"];
+    const prevWarrant = process.env["ACTION_LEDGER_WARRANT_SECRET"];
     delete process.env["DATABASE_URL"];
     try {
       const res = await handleActionLedgerRequest(new Request("http://localhost:4101/health"));
       expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe("no-store");
       const body = (await res.json()) as { code: string };
       expect(body.code).toBe("embedded_server_not_configured");
+
+      // Invalid secret (< 32 bytes) must return sanitized 503 JSON, not uncaught 500 HTML
+      process.env["DATABASE_URL"] = "postgres://al_app:pass@127.0.0.1:5432/test";
+      process.env["ACTION_LEDGER_AUTH_SECRET"] = "short";
+      process.env["ACTION_LEDGER_WARRANT_SECRET"] = "short";
+      const badRes = await handleActionLedgerRequest(new Request("http://localhost:4101/health"));
+      expect(badRes.status).toBe(503);
+      expect(badRes.headers.get("cache-control")).toBe("no-store");
+      const badBody = (await badRes.json()) as { code: string };
+      expect(badBody.code).toBe("embedded_server_init_failed");
     } finally {
       if (prevDb !== undefined) process.env["DATABASE_URL"] = prevDb;
+      else delete process.env["DATABASE_URL"];
+      if (prevAuth !== undefined) process.env["ACTION_LEDGER_AUTH_SECRET"] = prevAuth;
+      else delete process.env["ACTION_LEDGER_AUTH_SECRET"];
+      if (prevWarrant !== undefined) process.env["ACTION_LEDGER_WARRANT_SECRET"] = prevWarrant;
+      else delete process.env["ACTION_LEDGER_WARRANT_SECRET"];
     }
   });
 });

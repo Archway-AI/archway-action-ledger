@@ -476,11 +476,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     const key = generateApiKeyToken(input.apiKeyEnv ?? "dev");
     const rules = input.initialPolicy ?? DEFAULT_POLICY.rules;
 
-    await cfg.pool.query(
-      `INSERT INTO al_orgs (id, slug, name, slack_channel_id, slack_team_id) VALUES ($1, $2, $3, $4, $5)`,
-      [orgId, input.slug, input.name, input.slackChannelId ?? null, input.slackTeamId ?? null],
-    );
     await withOrgTx(cfg.pool, orgId, async (client) => {
+      await client.query(
+        `INSERT INTO al_orgs (id, slug, name, slack_channel_id, slack_team_id) VALUES ($1, $2, $3, $4, $5)`,
+        [orgId, input.slug, input.name, input.slackChannelId ?? null, input.slackTeamId ?? null],
+      );
       await client.query(
         `INSERT INTO al_members (org_id, user_id, role, slack_user_id) VALUES ($1, $2, 'owner', $3)`,
         [orgId, userId, input.ownerSlackUserId ?? null],

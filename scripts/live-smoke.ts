@@ -25,8 +25,13 @@ function requireEnv(name: string): string {
 function parseWaitSeconds(): number {
   const arg = process.argv.find((a) => a.startsWith("--wait-seconds="));
   if (!arg) return 0;
-  const n = Number.parseInt(arg.slice("--wait-seconds=".length), 10);
-  if (!Number.isFinite(n) || n < 0 || n > 600) {
+  const raw = arg.slice("--wait-seconds=".length);
+  if (!/^\d+$/.test(raw)) {
+    console.error("[smoke-live] --wait-seconds must be an integer between 0 and 600");
+    process.exit(2);
+  }
+  const n = Number.parseInt(raw, 10);
+  if (n < 0 || n > 600) {
     console.error("[smoke-live] --wait-seconds must be between 0 and 600");
     process.exit(2);
   }
@@ -41,7 +46,7 @@ async function main() {
   const stamp = new Date().toISOString().replaceAll(":", "").replaceAll(".", "");
 
   // 1. Health check
-  const healthRes = await fetch(`${baseUrl}/health`);
+  const healthRes = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(15_000) });
   if (!healthRes.ok) {
     throw new Error(`GET /health failed with HTTP ${healthRes.status}`);
   }
@@ -62,26 +67,39 @@ async function main() {
     input: { orderId: `smoke-${stamp}`, amountCents: 12500, currency: "USD" },
   });
 
-  // 3. Auto-allowed action attempt (non-fatal if org policy requires approval for everything)
-  const autoOut = await ledger.govern(
-    {
-      action: autoAction,
-      target: `order:smoke-auto-${stamp}`,
-      risk: "low",
-      agentName: "live-smoke-verifier",
-      summary: `Live smoke auto-check (${stamp})`,
-      input: { tag: "smoke-verified", stamp },
-    },
-    async (warrant) => ({ verified: true, warrantActionId: warrant.actionId }),
-  );
-  const autoResult =
-    autoOut.status === "succeeded"
-      ? { status: "succeeded", actionId: autoOut.action.id }
-      : {
-          status: "pending_approval",
-          actionId: autoOut.action.id,
-          approvalUrl: autoOut.approvalUrl,
-        };
+  // 3. Auto-allowed action attempt — preview first so strict default policies do not get a stray pending card
+  const autoSpec = {
+    action: autoAction,
+    target: `order:smoke-auto-${stamp}`,
+    risk: "low" as const,
+    agentName: "live-smoke-verifier",
+    summary: `Live smoke auto-check (${stamp})`,
+    input: { tag: "smoke-verified", stamp },
+  };
+  const autoPreview = await ledger.preview(autoSpec);
+  let autoResult:
+    | { status: "succeeded"; actionId: string }
+    | { status: "skipped_policy_requires_approval"; reason: string }
+    | { status: "pending_approval"; actionId: string; approvalUrl: string };
+  if (autoPreview.evaluation.decision === "auto") {
+    const autoOut = await ledger.govern(autoSpec, async (warrant) => ({
+      verified: true,
+      warrantActionId: warrant.actionId,
+    }));
+    autoResult =
+      autoOut.status === "succeeded"
+        ? { status: "succeeded", actionId: autoOut.action.id }
+        : {
+            status: "pending_approval",
+            actionId: autoOut.action.id,
+            approvalUrl: autoOut.approvalUrl,
+          };
+  } else {
+    autoResult = {
+      status: "skipped_policy_requires_approval",
+      reason: autoPreview.evaluation.reason,
+    };
+  }
 
   // 4. High-risk approval proposal with deterministic <ImpactPreview />
   const pendingSpec = {

@@ -101,42 +101,64 @@ export default function RequestsPage() {
     return () => window.removeEventListener("hashchange", syncDetailsHash);
   }, []);
 
-  // Live SSE auto-refresh so newly proposed or Slack-decided actions appear immediately
+  // Live SSE auto-refresh (paused while hidden; automatically yields to polling on serverless HTTP 204)
   useEffect(() => {
-    if (!orgId || typeof EventSource === "undefined") return;
-    const es = new EventSource(`${ACTION_LEDGER_URL}/v1/orgs/${encodeURIComponent(orgId)}/events`, {
-      withCredentials: true,
-    });
-    const onOpen = () => setLiveConnected(true);
-    const onMessage = (evt: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(String(evt.data)) as { type?: string };
-        if (parsed.type && parsed.type !== "connected") {
-          void load();
-        }
-      } catch {
-        // ignore malformed heartbeat frames
-      }
+    if (!orgId) return;
+    let es: EventSource | null = null;
+    let sseDisabled = typeof EventSource === "undefined";
+
+    const closeStream = () => {
+      if (!es) return;
+      es.close();
+      es = null;
+      setLiveConnected(false);
     };
-    const onError = () => setLiveConnected(false);
-    es.addEventListener("open", onOpen);
-    es.addEventListener("message", onMessage);
-    es.addEventListener("error", onError);
+
+    const openStream = () => {
+      if (sseDisabled || es || document.visibilityState !== "visible") return;
+      const stream = new EventSource(
+        `${ACTION_LEDGER_URL}/v1/orgs/${encodeURIComponent(orgId)}/events`,
+        { withCredentials: true },
+      );
+      stream.addEventListener("open", () => setLiveConnected(true));
+      stream.addEventListener("message", (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as { type?: string };
+          if (parsed.type && parsed.type !== "connected") {
+            void load();
+          }
+        } catch {
+          // ignore malformed heartbeat frames
+        }
+      });
+      stream.addEventListener("error", () => {
+        setLiveConnected(false);
+        // HTTP 204 (serverless disableSse) sets readyState === CLOSED per WHATWG HTML spec.
+        if (stream.readyState === EventSource.CLOSED) {
+          sseDisabled = true;
+          closeStream();
+        }
+      });
+      es = stream;
+    };
+
+    openStream();
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") {
+        void load();
+        openStream();
+      } else {
+        closeStream();
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     const fallbackTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, 15_000);
     return () => {
-      es.removeEventListener("open", onOpen);
-      es.removeEventListener("message", onMessage);
-      es.removeEventListener("error", onError);
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(fallbackTimer);
-      setLiveConnected(false);
-      es.close();
+      closeStream();
     };
   }, [orgId, load]);
 

@@ -1,8 +1,18 @@
 import type { DeclineReasonCode } from "@archwayai/ui/decision";
 
 function resolveActionLedgerUrl(): string {
-  const raw = process.env["NEXT_PUBLIC_ACTION_LEDGER_URL"];
-  if (raw === undefined) return "http://localhost:4100";
+  // Dot notation is required so Next.js statically inlines NEXT_PUBLIC_* into client bundles.
+  const raw = process.env.NEXT_PUBLIC_ACTION_LEDGER_URL;
+  if (raw === undefined) {
+    if (
+      typeof window !== "undefined" &&
+      window.location.hostname !== "localhost" &&
+      window.location.hostname !== "127.0.0.1"
+    ) {
+      return "";
+    }
+    return "http://localhost:4100";
+  }
   const trimmed = raw.trim();
   if (trimmed === "" || trimmed === "same-origin") return "";
   return trimmed.replace(/\/+$/, "");

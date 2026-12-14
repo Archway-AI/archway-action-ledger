@@ -83,6 +83,13 @@ async function main() {
       const slackChannelId = process.env["ACTION_LEDGER_BOOTSTRAP_SLACK_CHANNEL_ID"]?.trim();
       const slackTeamId = process.env["ACTION_LEDGER_BOOTSTRAP_SLACK_TEAM_ID"]?.trim();
       const ownerSlackUserId = process.env["ACTION_LEDGER_BOOTSTRAP_OWNER_SLACK_USER_ID"]?.trim();
+      const slackCount = [slackChannelId, slackTeamId, ownerSlackUserId].filter(Boolean).length;
+      if (slackCount > 0 && slackCount < 3) {
+        console.error(
+          "[action-ledger] Partial Slack bootstrap config: set ALL three of ACTION_LEDGER_BOOTSTRAP_SLACK_CHANNEL_ID, ACTION_LEDGER_BOOTSTRAP_SLACK_TEAM_ID, and ACTION_LEDGER_BOOTSTRAP_OWNER_SLACK_USER_ID (or omit all three).",
+        );
+        process.exit(1);
+      }
       const boot = await service.bootstrapOrg({
         slug: bootstrapSlug,
         name: process.env["ACTION_LEDGER_BOOTSTRAP_ORG_NAME"]?.trim() || bootstrapSlug,
