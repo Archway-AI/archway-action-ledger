@@ -25,6 +25,27 @@ export interface MeResponse {
   orgs: Array<{ id: string; slug: string; name: string; role: string }>;
 }
 
+export type CockpitAttestation = "warrant_governed" | "policy_auto" | "agent_reported";
+export type CockpitFeedbackSignal = "reinforce" | "direct" | "correct";
+export type CockpitFeedbackReasonCode =
+  DeclineReasonCode | "great_judgment" | "outcome_confirmed" | "policy_violation";
+
+export interface CockpitTraceRef {
+  provider?: string;
+  traceId?: string;
+  spanId?: string;
+  url?: string;
+}
+
+export interface CockpitOutcome {
+  status: string;
+  summary?: string;
+  providerRef?: string;
+  errorCode?: string;
+  metrics?: Record<string, string | number | boolean>;
+  updatedAt?: string;
+}
+
 export interface CockpitAction {
   id: string;
   orgId: string;
@@ -37,6 +58,11 @@ export interface CockpitAction {
   amountCents: number | null;
   currency: string | null;
   summary: string | null;
+  rationale?: string | null;
+  attestation?: CockpitAttestation;
+  trace?: CockpitTraceRef | null;
+  outcome?: CockpitOutcome | null;
+  policyViolation?: boolean;
   agentId: string;
   agentName: string | null;
   status: string;
@@ -44,6 +70,41 @@ export interface CockpitAction {
   expiresAt: string;
   createdAt: string;
   approvalUrl: string;
+}
+
+export interface CockpitFeedbackEntry {
+  id: string;
+  actionId: string;
+  action: string;
+  target: string;
+  agentId: string;
+  agentName: string | null;
+  runId: string | null;
+  attestation: CockpitAttestation;
+  rationale: string | null;
+  trace: CockpitTraceRef | null;
+  outcome: CockpitOutcome | null;
+  signal: CockpitFeedbackSignal;
+  reasonCode: CockpitFeedbackReasonCode | null;
+  note: string | null;
+  channel: "cockpit" | "slack";
+  source: "feedback" | "decline";
+  createdAt: string;
+}
+
+export interface AutonomyRollupRow {
+  agentId: string;
+  agentName: string | null;
+  action: string;
+  totalActions: number;
+  reviewedCount: number;
+  cleanRatePct: number | null;
+  currentRung: "shadow" | "human_approved" | "policy_autonomous_capped" | "auto_demoted";
+  verdict: {
+    nextRung: "shadow" | "human_approved" | "policy_autonomous_capped" | "auto_demoted";
+    requiresHumanSignoff: boolean;
+    reason: "rollback_detected" | "drift_threshold_exceeded" | "eligible_for_graduation" | "stay";
+  };
 }
 
 export interface CockpitReceipt {
@@ -92,6 +153,9 @@ export interface ControlsResponse {
 
 export interface BriefResponse {
   counts: Record<string, number>;
+  policyViolations?: number;
+  feedbackCounts?: Record<string, number>;
+  autonomyRollup?: AutonomyRollupRow[];
   notableDecisions: Array<{
     id: string;
     actionId: string;
@@ -131,15 +195,55 @@ export const cockpitApi = {
       method: "POST",
       body: JSON.stringify({}),
     }),
-  listActions: (orgId: string, opts?: { status?: string; limit?: number }) => {
+  listActions: (
+    orgId: string,
+    opts?: {
+      status?: string;
+      attestation?: CockpitAttestation;
+      policyViolation?: boolean;
+      limit?: number;
+    },
+  ) => {
     const params = new URLSearchParams();
     if (opts?.status) params.set("status", opts.status);
+    if (opts?.attestation) params.set("attestation", opts.attestation);
+    if (opts?.policyViolation !== undefined) {
+      params.set("policyViolation", String(opts.policyViolation));
+    }
     if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<{ actions: CockpitAction[] }>(
       `/v1/orgs/${encodeURIComponent(orgId)}/actions${qs}`,
     );
   },
+  submitFeedback: (
+    orgId: string,
+    actionId: string,
+    payload: {
+      signal: CockpitFeedbackSignal;
+      reasonCode?: CockpitFeedbackReasonCode;
+      note?: string;
+    },
+  ) =>
+    apiFetch<{ feedback: CockpitFeedbackEntry }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}/feedback`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  listFeedback: (
+    orgId: string,
+    opts?: { action?: string; signal?: CockpitFeedbackSignal; limit?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.action) params.set("action", opts.action);
+    if (opts?.signal) params.set("signal", opts.signal);
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<{ feedback: CockpitFeedbackEntry[] }>(
+      `/v1/orgs/${encodeURIComponent(orgId)}/feedback${qs}`,
+    );
+  },
+  feedbackExportUrl: (orgId: string) =>
+    `${ACTION_LEDGER_URL}/v1/orgs/${encodeURIComponent(orgId)}/feedback?format=jsonl&limit=200`,
   getAction: (orgId: string, actionId: string) =>
     apiFetch<{ action: CockpitAction; receipts: CockpitReceipt[] }>(
       `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}`,

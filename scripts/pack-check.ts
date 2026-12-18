@@ -89,8 +89,12 @@ try {
         throw new Error(`Tarball ${tgz} is missing ${required}`);
       }
     }
-    if (key === "server" && !tarEntries.has("package/src/db/migrations/0001_init.sql")) {
-      throw new Error(`Server tarball ${tgz} missing 0001_init.sql`);
+    if (
+      key === "server" &&
+      (!tarEntries.has("package/src/db/migrations/0001_init.sql") ||
+        !tarEntries.has("package/src/db/migrations/0002_hooks_and_feedback.sql"))
+    ) {
+      throw new Error(`Server tarball ${tgz} missing SQL migrations`);
     }
     if (key === "sdk") {
       if (!tarEntries.has("package/server.json")) {
@@ -288,8 +292,10 @@ writeFileSync("receipts.json", JSON.stringify({ receipts: [r1] }));
   }
   const mcpToolNames = (mcpOut[2]?.result?.tools ?? []).map((t) => t.name);
   if (
-    mcpToolNames.length !== 4 ||
-    mcpToolNames.some((n) => n.includes("approve") || n.includes("decide"))
+    mcpToolNames.length !== 7 ||
+    mcpToolNames.some(
+      (n) => n.includes("approve") || n.includes("decide") || n.includes("write_feedback"),
+    )
   ) {
     throw new Error(`Unexpected MCP tools: ${JSON.stringify(mcpToolNames)}`);
   }

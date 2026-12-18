@@ -19,6 +19,7 @@ export const ID_PREFIXES = Object.freeze({
   killSwitch: "sw",
   apiKey: "key",
   decision: "dec",
+  feedback: "fb",
 } as const);
 
 export type IdKind = keyof typeof ID_PREFIXES;

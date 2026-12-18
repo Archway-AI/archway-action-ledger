@@ -5,7 +5,11 @@
 @import "@archwayai/ui/tailwind.css";
 
 body {
-  background-color: var(--ds-bg);
+  background-color: var(--ds-ground);
   color: var(--ds-foreground);
   font-family: var(--ds-font-sans, system-ui, -apple-system, sans-serif);
+}
+
+[data-slot="decision-card"] > div:last-child {
+  flex-wrap: wrap;
 }

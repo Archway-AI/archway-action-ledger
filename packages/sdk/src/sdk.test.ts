@@ -8,7 +8,15 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { governedTool } from "./ai-sdk.ts";
 import { createActionLedger } from "./client.ts";
-import { handleMcpRequest } from "./mcp.ts";
+import {
+  normalizeHookActionName,
+  parseHookPayload,
+  renderHookInstallConfig,
+  runHookContext,
+  runHookPost,
+  runHookPre,
+} from "./hooks.ts";
+import { MCP_TOOLS, handleMcpRequest } from "./mcp.ts";
 
 describe("@archwayai/action-ledger", () => {
   it("governs an auto-approved action via ledger.govern() and verifies warrant before side effect", async () => {
@@ -474,5 +482,189 @@ describe("@archwayai/action-ledger", () => {
     });
     expect(prev.dryRun).toBe(true);
     expect(prev.evaluation.decision).toBe("require_approval");
+  });
+
+  it("supports 1-call record(), wrap(observe), outcome(), feedback markdown, CLI hooks, and agent-safe MCP tools", async () => {
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const u = new URL(String(input));
+      calls.push(`${init?.method ?? "GET"} ${u.pathname}${u.search}`);
+      if (u.pathname === "/v1/actions/record") {
+        return new Response(
+          JSON.stringify({
+            action: {
+              id: "act_rec_1",
+              orgId: "org_1",
+              action: "claude.bash",
+              target: "command:git status",
+              payloadSha256: "a".repeat(64),
+              subjectRef: null,
+              risk: "standard",
+              attestation: "agent_reported",
+              policyViolation: false,
+              status: "recorded",
+              policyReason: "unmanaged_action_observed",
+              approvalUrl: "http://localhost:4101/requests?action=act_rec_1",
+              expiresAt: "2026-12-18T20:00:00.000Z",
+            },
+            receipt: { id: "rcpt_1", seq: 1, hash: "b".repeat(64) },
+            replayed: false,
+          }),
+          { status: 201 },
+        );
+      }
+      if (u.pathname === "/v1/actions/act_rec_1/outcome") {
+        return new Response(
+          JSON.stringify({
+            action: { id: "act_rec_1", status: "recorded", outcome: { status: "positive" } },
+            receipt: { id: "rcpt_2", seq: 2, hash: "c".repeat(64) },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === "/v1/actions" && u.searchParams.get("dryRun") === "true") {
+        return new Response(
+          JSON.stringify({
+            dryRun: true,
+            payloadSha256: "a".repeat(64),
+            policyVersion: 1,
+            evaluation: {
+              decision: "deny",
+              effectiveRisk: "high",
+              reason: "policy_rule_denied",
+              matchedRule: "claude.bash",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === "/v1/feedback" && u.searchParams.get("format") === "markdown") {
+        return new Response("# Recent human direction\n- `gorgias.reply.send`: Keep concise.\n", {
+          status: 200,
+          headers: { "content-type": "text/markdown; charset=utf-8" },
+        });
+      }
+      if (u.pathname === "/v1/feedback") {
+        return new Response(JSON.stringify({ feedback: [] }), { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${String(input)}`);
+    }) as unknown as typeof fetch;
+
+    const ledger = createActionLedger({
+      url: "http://localhost:4100",
+      apiKey: "al_dev_test",
+      fetch: mockFetch,
+    });
+
+    // 1-line wrap(mode: "observe")
+    const wrapped = ledger.wrap(
+      async (input: { ticketId: string }) => ({ sentId: `msg_${input.ticketId}` }),
+      {
+        action: "gorgias.reply.send",
+        mode: "observe",
+        target: (i) => `ticket:${i.ticketId}`,
+        rationale: () => "Sent SLA update",
+        providerRefOf: (r) => r.sentId,
+      },
+    );
+    const wrappedRes = await wrapped({ ticketId: "42" });
+    expect(wrappedRes.status).toBe("recorded");
+    if (wrappedRes.status === "recorded") {
+      expect(wrappedRes.result).toEqual({ sentId: "msg_42" });
+    }
+
+    // governedTool(mode: "observe")
+    const observedTool = governedTool(
+      { description: "Send SLA update", execute: async (i: { id: string }) => ({ ok: i.id }) },
+      {
+        ledger,
+        action: "gorgias.reply.send",
+        mode: "observe",
+        target: (i) => `ticket:${i.id}`,
+        rationale: () => "Observed tool run",
+      },
+    );
+    const toolOut = await observedTool.execute({ id: "99" });
+    expect(toolOut.governed).toBe("recorded");
+
+    // Delayed outcome + markdown guidance
+    const outRes = await ledger.outcome("act_rec_1", { status: "positive", summary: "5/5 CSAT" });
+    expect(outRes.receipt.id).toBe("rcpt_2");
+    const md = await ledger.getGuidanceMarkdown({ action: "gorgias.*", limit: 3 });
+    expect(md).toContain("Keep concise");
+
+    // CLI hooks: read-only tools ignored; mutating tools blocked on deny / recorded on post
+    expect(normalizeHookActionName("claude-code", "mcp__gorgias__add-note")).toBe(
+      "claude.mcp.gorgias.add_note",
+    );
+    const readEvt = parseHookPayload(
+      JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }),
+    );
+    expect(readEvt.ignored).toBe(true);
+    expect(
+      (
+        await runHookPost(
+          ledger,
+          JSON.stringify({ tool_name: "Grep", tool_input: { pattern: "x" } }),
+        )
+      ).stdout,
+    ).toBe("");
+
+    const preBlocked = await runHookPre(
+      ledger,
+      JSON.stringify({
+        tool_name: "Bash",
+        tool_input: { command: "rm -rf /tmp/demo", description: "Cleanup" },
+        session_id: "sess_1",
+      }),
+    );
+    expect(preBlocked.exitCode).toBe(2);
+    expect(preBlocked.stderr).toContain("policy_rule_denied");
+
+    const postOk = await runHookPost(
+      ledger,
+      JSON.stringify({
+        tool_name: "Bash",
+        tool_input: { command: "git status", description: "Check repo" },
+        session_id: "sess_1",
+      }),
+    );
+    expect(postOk.exitCode).toBe(0);
+    expect(JSON.parse(postOk.stdout)).toMatchObject({ recorded: true, actionId: "act_rec_1" });
+
+    const ctx = await runHookContext(ledger, { limit: 3 });
+    expect(ctx.exitCode).toBe(0);
+    expect(ctx.stdout).toContain("Keep concise");
+    expect(renderHookInstallConfig("claude-code")).toContain("PreToolUse");
+    expect(renderHookInstallConfig("codex")).toContain("post_tool");
+
+    // MCP exposes 7 strictly agent-safe tools (zero approve/decide/write_feedback)
+    expect(MCP_TOOLS.length).toBe(7);
+    expect(
+      MCP_TOOLS.some(
+        (t) =>
+          t.name.includes("approve") ||
+          t.name.includes("decide") ||
+          t.name.includes("write_feedback"),
+      ),
+    ).toBe(false);
+    const mcpRec = await handleMcpRequest(ledger, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "action_ledger_record",
+        arguments: { action: "gorgias.tag.add", target: "ticket:5", input: { tag: "vip" } },
+      },
+    });
+    expect((mcpRec as { result?: { isError?: boolean } })?.result?.isError).toBeUndefined();
+    const mcpFb = await handleMcpRequest(ledger, {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "action_ledger_feedback", arguments: { action: "gorgias.*", limit: 3 } },
+    });
+    expect(JSON.stringify(mcpFb)).toContain("Keep concise");
+    expect(calls.some((c) => c.startsWith("POST /v1/actions/record"))).toBe(true);
   });
 });

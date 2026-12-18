@@ -42,6 +42,8 @@ export const DIGEST_DOMAINS = Object.freeze({
   receiptBody: "action_ledger.receipt_body.v1",
   receiptEnvelope: "action_ledger.receipt_envelope.v1",
   subjectRef: "action_ledger.subject_ref.v1",
+  rationale: "action_ledger.rationale.v1",
+  feedbackNote: "action_ledger.feedback_note.v1",
 } as const);
 
 export type DigestDomain = (typeof DIGEST_DOMAINS)[keyof typeof DIGEST_DOMAINS];

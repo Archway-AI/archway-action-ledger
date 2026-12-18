@@ -6,7 +6,7 @@ Apache-2.0 · Zero hosted workers · Zero private dependencies · `< 90s` CI · 
 
 - **npm:** [`@archwayai/action-ledger`](https://www.npmjs.com/package/@archwayai/action-ledger) · [`@archwayai/action-ledger-core`](https://www.npmjs.com/package/@archwayai/action-ledger-core) · [`@archwayai/action-ledger-server`](https://www.npmjs.com/package/@archwayai/action-ledger-server)
 - **Official MCP Registry:** `io.github.Archway-AI/action-ledger` (`npx @archwayai/action-ledger mcp`)
-- **Guides:** [Integration & Usage Guide](docs/integration-guide.md) · [Architecture, Strategy & Roadmap](docs/architecture-and-roadmap.md) · [Deploy on Vercel + Neon](docs/deploy-vercel-neon.md)
+- **Guides:** [Integration & Usage Guide](docs/integration-guide.md) · [Architecture, Strategy & Roadmap](docs/architecture-and-roadmap.md) · [Agent Hook Skill](docs/skill/SKILL.md) · [Deploy on Vercel + Neon](docs/deploy-vercel-neon.md)
 
 ## Why Action Ledger
 
@@ -84,9 +84,29 @@ const refundTool = governedTool(rawRefundTool, {
 
 When policy routes the tool to human approval, `governedTool` pauses without firing the side effect and returns `{ governed: "pending_approval", actionId, approvalUrl, next_action }` so the agent hands the human a Cockpit or Slack link. Agents physically cannot self-approve.
 
-### Option D: Agent-Safe Stdio MCP Server (`io.github.Archway-AI/action-ledger`)
+### Option D: Agent CLI Hooks (Claude Code, Codex — 60 seconds)
 
-Connect any MCP client directly to the strictly agent-safe stdio MCP server (exposes `action_ledger_propose`, `action_ledger_status`, `action_ledger_complete`, and `action_ledger_receipts` — never human approval or kill-switch release routes):
+Hook existing agent CLIs with zero code changes (`pre` gates risky tools, `post` logs consequential writes with rationale & trace pointers while filtering read-only noise, `context` pulls recent human feedback):
+
+```bash
+npx -y @archwayai/action-ledger hook install claude-code
+npx -y @archwayai/action-ledger hook install codex
+```
+
+Or wrap any existing TypeScript function in 1 line (`mode: "observe"` for pre-approved capture, `mode: "govern"` for fail-closed human warrants):
+
+```ts
+const sendReply = ledger.wrap(rawSendReply, {
+  action: "gorgias.reply.send",
+  mode: "observe",
+  target: (i) => `ticket:${i.ticketId}`,
+  rationale: (i) => i.why,
+});
+```
+
+### Option E: Agent-Safe Stdio MCP Server (`io.github.Archway-AI/action-ledger`)
+
+Connect any MCP client directly to the strictly agent-safe stdio MCP server (exposes `action_ledger_propose`, `action_ledger_record`, `action_ledger_status`, `action_ledger_complete`, `action_ledger_outcome`, `action_ledger_feedback`, and `action_ledger_receipts` — never human approval, write-feedback, or kill-switch release routes):
 
 ```json
 {
@@ -105,12 +125,12 @@ Connect any MCP client directly to the strictly agent-safe stdio MCP server (exp
 
 ## Architecture (4 Packages)
 
-| Package                                              | Role                                                                                                                                                                                                                                                       |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`@archwayai/action-ledger-core`](packages/core)     | RFC 8785 canonical JSON + domain-separated SHA-256, keyed `subjectRef` HMAC, typed UUIDv7 IDs, fail-closed policy/spend-cap/kill-switch engine, signed `war_v1` single-use warrants, PII-free hash-chained receipts & offline verifier                     |
-| [`@archwayai/action-ledger-server`](packages/server) | Hono HTTP API + Better Auth (`1.7.29`) + single Postgres migration (`0001_init.sql`: strictly fail-closed `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` auth lookups, `UPDATE`/`DELETE`/`TRUNCATE`-blocked `al_receipts`) + **Slack Model D**             |
-| [`@archwayai/action-ledger`](packages/sdk)           | `ledger.govern(...)`, Vercel AI SDK / `eve` `governedTool(...)`, strictly agent-safe stateless MCP server (`action_ledger_*`), and `action-ledger` CLI (`dev`, `status`, `receipts`, `verify-receipt`)                                                     |
-| [`apps/cockpit`](apps/cockpit)                       | Calm 4-screen Next.js 16 Decision UI built directly on public `@archwayai/ui@0.2.1`: `/requests` (live SSE Decision Cards + `<ImpactPreview />` + 5-reason decline feedback), `/ledger`, read-only `/brief`, `/controls` (Policy + Kill Switch + API keys) |
+| Package                                              | Role                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@archwayai/action-ledger-core`](packages/core)     | RFC 8785 canonical JSON + domain-separated SHA-256, keyed `subjectRef` HMAC, typed UUIDv7 IDs, fail-closed policy/spend-cap/kill-switch engine, signed `war_v1` single-use warrants, PII-free hash-chained receipts & offline verifier                                                                               |
+| [`@archwayai/action-ledger-server`](packages/server) | Hono HTTP API + Better Auth (`1.7.30`) + Postgres migrations (`0001_init.sql`, `0002_hooks_and_feedback.sql`: strictly fail-closed `FORCE ROW LEVEL SECURITY`, `SECURITY DEFINER` auth lookups, `UPDATE`/`DELETE`/`TRUNCATE`-blocked `al_receipts`) + **Slack Model D**                                              |
+| [`@archwayai/action-ledger`](packages/sdk)           | `ledger.govern(...)`, `ledger.record(...)`, `ledger.wrap(...)`, `ledger.outcome(...)`, Vercel AI SDK / `eve` `governedTool(...)`, strictly agent-safe stateless MCP server (`action_ledger_*`), and `action-ledger` CLI (`hook`, `record`, `feedback`, `dev`, `status`, `receipts`, `verify-receipt`)                |
+| [`apps/cockpit`](apps/cockpit)                       | Calm Next.js 16 Decision Inbox & Activity Review UI built on public `@archwayai/ui@0.10.0`: `/requests` (Needs you + policy alerts + `<EvidenceThumb />` + `<ImpactPreview />`), `/activity` (What / Why / Outcomes + 1-click coaching), `/ledger`, read-only `/brief` (Autonomy Ladder + JSONL export), `/controls` |
 
 ## Core HTTP API
 

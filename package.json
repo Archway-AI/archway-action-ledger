@@ -1,6 +1,6 @@
 {
   "name": "archway-action-ledger",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
   "description": "Archway Action Ledger: Hook-in approvals, spend caps, kill switches, single-use warrants, and verifiable receipts for AI agents.",
   "license": "Apache-2.0",

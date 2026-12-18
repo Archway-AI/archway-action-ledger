@@ -4,6 +4,19 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- **Hook-first capture & delayed outcomes (`0002_hooks_and_feedback.sql`)**: Added single-call `POST /v1/actions/record` (`ledger.record()` / `ledger.wrap(fn, { mode: "observe" })`) for pre-approved or legacy workflows with `rationale` ("why"), pointer-only external `trace` correlation (`{ provider, traceId, spanId, url }`), explicit receipt `attestation` (`warrant_governed | policy_auto | agent_reported`), automatic `policy_violation` flagging when active kill switches, `deny`, or explicit non-wildcard `require_approval` rules are bypassed, and `POST /v1/actions/:id/outcome` (`ledger.outcome()`) for delayed real-world aftermath.
+- **Human reinforcement & passive agent guidance**: Added append-only `al_feedback` (tenant `FORCE RLS`, `403 agent_not_allowed` on human routes, strictly optional `reasonCode` & `note`), `POST /v1/orgs/:orgId/actions/:id/feedback` (`reinforce | direct | correct`), and unified `GET /v1/feedback` (`json`, concise passive `markdown`, and trace-joined `jsonl` for shadow evals / RL / DPO).
+- **Agent CLI hooks, MCP tools & portable `SKILL.md`**: Added `action-ledger hook install <claude-code|codex>`, `action-ledger hook pre|post|context`, `action-ledger record`, `action-ledger feedback`, agent-safe MCP tools (`action_ledger_record`, `action_ledger_outcome`, `action_ledger_feedback`), `governedTool(..., { mode: "observe", rationale, trace })`, and `docs/skill/SKILL.md`.
+- **Cockpit `@archwayai/ui@^0.10.0` Activity Review & live Autonomy Ladder**: Upgraded Cockpit to Archway New v3 (`data-ds-surface="app"`, `Instrument Sans` + `Geist Mono`, Warm Stone light + Obsidian dark toggle), added `/activity` review & 1-click coaching, wired `<EvidenceThumb />` + `Open full trace →` + policy-violation alerts in `/requests`, and replaced hardcoded Brief autonomy with live per-(agent, action) `evaluateAutonomyTransition` rollups + read-only JSONL export.
+
+### Security & Dependencies
+
+- Bumped `zod` `4.6.5 -> 4.6.7`, `better-auth` `1.7.29 -> 1.7.30`, and `@archwayai/ui` `^0.2.1 -> ^0.10.0`; converged `scripts/setup-app-role.sql` to grant least-privilege `SELECT, INSERT` on `al_feedback` (blocking `UPDATE`/`DELETE`).
+
 ## [0.1.3] - 2026-12-14
 
 ### Added

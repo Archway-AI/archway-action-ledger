@@ -4,21 +4,26 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
+const MIGRATION_FILES = ["0001_init.sql", "0002_hooks_and_feedback.sql"] as const;
 
-function resolveMigrationSql(): string {
+function resolveMigrationFile(fileName: (typeof MIGRATION_FILES)[number]): string {
   const candidates = [
-    join(currentDir, "migrations", "0001_init.sql"),
-    join(currentDir, "..", "src", "db", "migrations", "0001_init.sql"),
-    join(currentDir, "db", "migrations", "0001_init.sql"),
+    join(currentDir, "migrations", fileName),
+    join(currentDir, "..", "src", "db", "migrations", fileName),
+    join(currentDir, "db", "migrations", fileName),
   ];
-  for (const p of candidates) {
+  for (const path of candidates) {
     try {
-      return readFileSync(p, "utf8");
+      return readFileSync(path, "utf8");
     } catch {
       // try next candidate
     }
   }
-  throw new Error(`Could not locate 0001_init.sql (tried: ${candidates.join(", ")})`);
+  throw new Error(`Could not locate ${fileName} (tried: ${candidates.join(", ")})`);
+}
+
+function resolveMigrationSqls(): string[] {
+  return MIGRATION_FILES.map((fileName) => resolveMigrationFile(fileName));
 }
 
 export function createPool(databaseUrl: string, max = 10): pg.Pool {
@@ -40,11 +45,13 @@ export function createPool(databaseUrl: string, max = 10): pg.Pool {
 }
 
 export async function runMigrations(pool: pg.Pool): Promise<void> {
-  const sql = resolveMigrationSql();
+  const sqls = resolveMigrationSqls();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(sql);
+    for (const sql of sqls) {
+      await client.query(sql);
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");

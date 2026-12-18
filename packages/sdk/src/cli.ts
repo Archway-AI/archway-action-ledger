@@ -4,31 +4,50 @@ import { createInterface } from "node:readline";
 import {
   verifyReceiptChain,
   verifyReceiptRecord,
+  type FeedbackSignal,
+  type OutcomeStatus,
   type ReceiptRecord,
 } from "@archwayai/action-ledger-core";
 import { createActionLedger } from "./client.ts";
+import {
+  renderHookInstallConfig,
+  runHookContext,
+  runHookPost,
+  runHookPre,
+  type HookHarness,
+} from "./hooks.ts";
 import { handleMcpRequest, type JsonRpcRequest } from "./mcp.ts";
 
-/**
- * `action-ledger` CLI — agent-first (`--json`) and human-friendly governance CLI.
- *
- * Commands:
- * - `action-ledger verify-receipt <file.json>`  — Offline cryptographic receipt-chain verification (zero network/DB!)
- * - `action-ledger status <actionId>`           — Inspect action status & approval URL
- * - `action-ledger receipts [--action <id>]`    — Fetch & verify org receipts
- * - `action-ledger mcp`                         — Run the agent-safe JSON-RPC 2.0 MCP server over stdio
- * - `action-ledger dev`                         — Print 60-second local sandbox startup guide
- */
+function flagValue(args: readonly string[], name: string): string | undefined {
+  const idx = args.indexOf(name);
+  if (idx < 0) return undefined;
+  const val = args[idx + 1];
+  return val && !val.startsWith("--") ? val : undefined;
+}
+
+async function readStdinAll(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 function printUsage(): void {
   console.log(`action-ledger (Archway Action Ledger CLI)
 
 Usage:
-  action-ledger verify-receipt <file.json>  Verify a receipt bundle completely offline
-  action-ledger status <actionId>           Fetch action state (needs ACTION_LEDGER_URL + ACTION_LEDGER_API_KEY)
-  action-ledger receipts [--action <id>]    Fetch & verify receipt chain
-  action-ledger mcp                         Run the agent-safe JSON-RPC 2.0 MCP server over stdio
-  action-ledger dev                         Show quickstart commands for local Postgres + server + Cockpit
+  action-ledger hook install <claude-code|codex>   Print drop-in hook JSON for your agent CLI
+  action-ledger hook pre [--harness ...] [--enforce]  Evaluate policy on stdin tool hook (exit 0/2)
+  action-ledger hook post [--harness ...] [--fail-open] [--all]  Record stdin tool hook in 1 call
+  action-ledger hook context [--action ...] [--limit 3] [--fail-open]  Print passive guidance MD
+  action-ledger record --action <name> --target <ref> [--summary ...] [--rationale ...] [--outcome ...]
+  action-ledger feedback [--action ...] [--format json|markdown|jsonl] [--limit 5]
+  action-ledger verify-receipt <file.json>         Verify a receipt bundle completely offline
+  action-ledger status <actionId>                  Fetch action state
+  action-ledger receipts [--action <id>]           Fetch & verify receipt chain
+  action-ledger mcp                                Run agent-safe JSON-RPC 2.0 MCP server over stdio
+  action-ledger dev                                Show quickstart commands
 `);
 }
 
@@ -69,13 +88,116 @@ async function main() {
     return;
   }
 
+  if (cmd === "hook" && rest[0] === "install") {
+    const target = rest[1] === "codex" ? "codex" : "claude-code";
+    console.log(renderHookInstallConfig(target));
+    return;
+  }
+
   const url = process.env["ACTION_LEDGER_URL"];
   const apiKey = process.env["ACTION_LEDGER_API_KEY"];
   if (!url || !apiKey) {
+    if (cmd === "hook" && rest.includes("--fail-open")) {
+      return;
+    }
     console.error("Set ACTION_LEDGER_URL and ACTION_LEDGER_API_KEY environment variables.");
     process.exit(2);
   }
-  const ledger = createActionLedger({ url, apiKey });
+  const ledger = createActionLedger({
+    url,
+    apiKey,
+    timeoutMs: cmd === "hook" ? 4_000 : 15_000,
+  });
+
+  if (cmd === "hook") {
+    const sub = rest[0];
+    const harness = (flagValue(rest, "--harness") ?? "claude-code") as HookHarness;
+    const includeReadOnly = rest.includes("--all");
+    const failOpen = rest.includes("--fail-open");
+    if (sub === "context") {
+      const action = flagValue(rest, "--action");
+      const limitRaw = flagValue(rest, "--limit");
+      const out = await runHookContext(ledger, {
+        ...(action ? { action } : {}),
+        ...(limitRaw ? { limit: Number.parseInt(limitRaw, 10) } : {}),
+        failOpen,
+      });
+      if (out.stdout) process.stdout.write(out.stdout);
+      if (out.stderr) process.stderr.write(`${out.stderr}\n`);
+      if (out.exitCode !== 0) process.exit(out.exitCode);
+      return;
+    }
+    if (sub === "pre" || sub === "post") {
+      const stdinText = await readStdinAll();
+      const out =
+        sub === "pre"
+          ? await runHookPre(ledger, stdinText, {
+              harness,
+              includeReadOnly,
+              enforce: rest.includes("--enforce"),
+            })
+          : await runHookPost(ledger, stdinText, { harness, includeReadOnly, failOpen });
+      if (out.stdout) process.stdout.write(`${out.stdout}\n`);
+      if (out.stderr) process.stderr.write(`${out.stderr}\n`);
+      if (out.exitCode !== 0) process.exit(out.exitCode);
+      return;
+    }
+    console.error("Usage: action-ledger hook <install|pre|post|context>");
+    process.exit(2);
+  }
+
+  if (cmd === "record") {
+    const action = flagValue(rest, "--action");
+    const target = flagValue(rest, "--target");
+    if (!action || !target) {
+      console.error(
+        "Usage: action-ledger record --action <name> --target <ref> [--summary ...] [--rationale ...]",
+      );
+      process.exit(2);
+    }
+    const summary = flagValue(rest, "--summary");
+    const rationale = flagValue(rest, "--rationale");
+    const outcomeStatus = (flagValue(rest, "--outcome") ?? "succeeded") as OutcomeStatus;
+    const inputRaw = flagValue(rest, "--input");
+    const input = inputRaw ? (JSON.parse(inputRaw) as Record<string, unknown>) : {};
+    const res = await ledger.record({
+      action,
+      target,
+      input,
+      risk: "standard",
+      ...(summary ? { summary } : {}),
+      ...(rationale ? { rationale } : {}),
+      outcome: { status: outcomeStatus },
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === "feedback") {
+    const action = flagValue(rest, "--action");
+    const signal = flagValue(rest, "--signal") as FeedbackSignal | undefined;
+    const format = (flagValue(rest, "--format") ?? "markdown").toLowerCase();
+    const limitRaw = flagValue(rest, "--limit");
+    const limit = limitRaw ? Number.parseInt(limitRaw, 10) : format === "markdown" ? 5 : 50;
+    const q = {
+      ...(action ? { action } : {}),
+      ...(signal ? { signal } : {}),
+      limit,
+    };
+    if (format === "markdown" || format === "md") {
+      process.stdout.write(await ledger.getGuidanceMarkdown(q));
+      return;
+    }
+    const res = await ledger.listFeedback(q);
+    if (format === "jsonl" || format === "ndjson") {
+      for (const item of res.feedback) {
+        process.stdout.write(`${JSON.stringify(item)}\n`);
+      }
+      return;
+    }
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
 
   if (cmd === "status") {
     const actionId = rest[0];

@@ -13,8 +13,10 @@ import {
   signWarrant,
   verifyReceiptChain,
   verifyWarrantToken,
+  type ActionOutcome,
   type ActionStatus,
   type ActiveKillSwitch,
+  type AttestationMode,
   type ChainVerificationError,
   type ChainVerificationResult,
   type CompleteActionInput,
@@ -28,6 +30,7 @@ import {
   type ReconcileActionInput,
   type RefusalEnvelope,
   type RiskTier,
+  type TraceRef,
 } from "@archwayai/action-ledger-core";
 import type pg from "pg";
 import {
@@ -37,6 +40,7 @@ import {
   type HumanPrincipal,
 } from "./auth.ts";
 import { withOrgTx } from "./db/client.ts";
+import { createHooksService } from "./hooks-service.ts";
 
 export class ServiceError extends Error {
   readonly status: number;
@@ -61,6 +65,11 @@ export interface ActionView {
   readonly amountCents: number | null;
   readonly currency: string | null;
   readonly summary: string | null;
+  readonly rationale: string | null;
+  readonly attestation: AttestationMode;
+  readonly trace: TraceRef | null;
+  readonly outcome: (ActionOutcome & { readonly updatedAt?: string }) | null;
+  readonly policyViolation: boolean;
   readonly agentId: string;
   readonly agentName: string | null;
   readonly runId: string | null;
@@ -124,7 +133,14 @@ const DEFAULT_POLICY: PolicyDocument = {
   ],
 };
 
-interface ActionRow {
+export interface ActiveKillSwitchRow {
+  id: string;
+  scope: "org" | "agent" | "action";
+  target: string | null;
+  reason: string;
+}
+
+export interface ActionRow {
   id: string;
   org_id: string;
   idempotency_key: string | null;
@@ -138,6 +154,11 @@ interface ActionRow {
   amount_cents: string | null;
   currency: string | null;
   summary: string | null;
+  rationale: string | null;
+  attestation: AttestationMode;
+  trace_json: TraceRef | null;
+  outcome_json: (ActionOutcome & { updatedAt?: string }) | null;
+  policy_violation: boolean;
   agent_id: string;
   agent_name: string | null;
   run_id: string | null;
@@ -150,7 +171,7 @@ interface ActionRow {
   updated_at: Date;
 }
 
-interface ReceiptRow {
+export interface ReceiptRow {
   id: string;
   org_id: string;
   seq: string;
@@ -255,6 +276,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       amountCents: r.amount_cents === null ? null : Number(r.amount_cents),
       currency: r.currency,
       summary: r.summary,
+      rationale: r.rationale ?? null,
+      attestation: r.attestation ?? "warrant_governed",
+      trace: r.trace_json ?? null,
+      outcome: r.outcome_json ?? null,
+      policyViolation: Boolean(r.policy_violation),
       agentId: r.agent_id,
       agentName: r.agent_name,
       runId: r.run_id,
@@ -653,12 +679,15 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
             ? "denied"
             : "pending_approval";
 
+      const attestation: AttestationMode =
+        evaluation.decision === "auto" ? "policy_auto" : "warrant_governed";
+
       const inserted = await client.query<ActionRow>(
         `INSERT INTO al_actions
          (id, org_id, idempotency_key, idempotency_digest, action, target, input_json, payload_sha256,
-          subject_ref, risk, amount_cents, currency, summary, agent_id, agent_name, run_id, status,
-          policy_reason, expires_at, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20)
+          subject_ref, risk, amount_cents, currency, summary, rationale, attestation, trace_json,
+          agent_id, agent_name, run_id, status, policy_reason, expires_at, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$23)
          RETURNING *`,
         [
           actionId,
@@ -674,6 +703,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           input.amountCents ?? null,
           input.currency ?? null,
           input.summary ?? null,
+          input.rationale ?? null,
+          attestation,
+          input.trace ? JSON.stringify(input.trace) : null,
           agent.agentId,
           input.agentName ?? agent.name,
           input.runId ?? null,
@@ -684,6 +716,18 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         ],
       );
       const actionRow = inserted.rows[0]!;
+
+      const proposedTraceRef =
+        input.trace && (input.trace.provider || input.trace.traceId || input.trace.spanId)
+          ? {
+              ...(input.trace.provider ? { provider: input.trace.provider } : {}),
+              ...(input.trace.traceId ? { traceId: input.trace.traceId } : {}),
+              ...(input.trace.spanId ? { spanId: input.trace.spanId } : {}),
+            }
+          : undefined;
+      const rationaleSha256 = input.rationale
+        ? canonicalDigest(DIGEST_DOMAINS.rationale, input.rationale)
+        : undefined;
 
       let latestReceipt = await appendReceiptTx(client, {
         orgId: agent.orgId,
@@ -699,6 +743,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           decision: evaluation.decision,
           policyReason: evaluation.reason,
           ...(input.runId ? { runId: input.runId } : {}),
+          ...(rationaleSha256 ? { rationaleSha256 } : {}),
+          ...(proposedTraceRef ? { traceRef: proposedTraceRef } : {}),
         },
       });
 
@@ -1174,11 +1220,18 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
             ? "failed"
             : "outcome_unknown";
 
+      const completedOutcome = {
+        status: input.outcome,
+        ...(input.summary ? { summary: input.summary } : {}),
+        ...(input.providerRef ? { providerRef: input.providerRef } : {}),
+        ...(input.errorCode ? { errorCode: input.errorCode } : {}),
+        updatedAt: ts.toISOString(),
+      };
       const updated = await client.query<ActionRow>(
-        `UPDATE al_actions SET status = $3, updated_at = $4
+        `UPDATE al_actions SET status = $3, outcome_json = $5, updated_at = $4
          WHERE org_id = $1 AND id = $2 AND status IN ('approved', 'executing')
          RETURNING *`,
-        [agent.orgId, actionId, nextStatus, ts],
+        [agent.orgId, actionId, nextStatus, ts, JSON.stringify(completedOutcome)],
       );
       const row = updated.rows[0]!;
       const verb: ReceiptVerb =
@@ -1383,21 +1436,36 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   async function listActionsForHuman(
     human: HumanPrincipal,
     orgId: string,
-    opts: { status?: ActionStatus; limit?: number } = {},
+    opts: {
+      status?: ActionStatus;
+      attestation?: AttestationMode;
+      policyViolation?: boolean;
+      limit?: number;
+    } = {},
   ): Promise<ActionView[]> {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
       const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
-      const res = opts.status
-        ? await client.query<ActionRow>(
-            `SELECT * FROM al_actions WHERE org_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT $3`,
-            [orgId, opts.status, limit],
-          )
-        : await client.query<ActionRow>(
-            `SELECT * FROM al_actions WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2`,
-            [orgId, limit],
-          );
+      const clauses = ["org_id = $1"];
+      const params: unknown[] = [orgId];
+      if (opts.status) {
+        params.push(opts.status);
+        clauses.push(`status = $${params.length}`);
+      }
+      if (opts.attestation) {
+        params.push(opts.attestation);
+        clauses.push(`attestation = $${params.length}`);
+      }
+      if (opts.policyViolation !== undefined) {
+        params.push(opts.policyViolation);
+        clauses.push(`policy_violation = $${params.length}`);
+      }
+      params.push(limit);
+      const res = await client.query<ActionRow>(
+        `SELECT * FROM al_actions WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC LIMIT $${params.length}`,
+        params,
+      );
       return res.rows.map(rowToAction);
     });
   }
@@ -1682,13 +1750,36 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
+  const hooks = createHooksService({
+    pool: cfg.pool,
+    subjectPepper,
+    now,
+    rowToAction,
+    rowToReceipt,
+    loadActiveSwitchesTx,
+    loadActivePolicyTx,
+    appendReceiptTx,
+    requireMember,
+    emitOrgEvent,
+  });
+
   async function getExecutiveBrief(human: HumanPrincipal, orgId: string) {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
+      const policy = await loadActivePolicyTx(client, orgId);
       const counts = await client.query<{ status: string; count: string }>(
         `SELECT status, COUNT(*)::text AS count FROM al_actions WHERE org_id = $1 GROUP BY status`,
         [orgId],
       );
+      const violationRes = await client.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM al_actions WHERE org_id = $1 AND policy_violation = TRUE`,
+        [orgId],
+      );
+      const fbCounts = await client.query<{ signal: string; count: string }>(
+        `SELECT signal, COUNT(*)::text AS count FROM al_feedback WHERE org_id = $1 GROUP BY signal`,
+        [orgId],
+      );
+      const autonomyRollup = await hooks.computeAutonomyRollupTx(client, orgId, policy);
       const decisions = await client.query<{
         id: string;
         action_id: string;
@@ -1712,6 +1803,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       );
       return {
         counts: Object.fromEntries(counts.rows.map((r) => [r.status, Number(r.count)])),
+        policyViolations: Number(violationRes.rows[0]?.count ?? 0),
+        feedbackCounts: Object.fromEntries(fbCounts.rows.map((r) => [r.signal, Number(r.count)])),
+        autonomyRollup,
         notableDecisions: decisions.rows.map((d) => ({
           id: d.id,
           actionId: d.action_id,
@@ -1794,6 +1888,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     bootstrapOrg,
     previewAction,
     proposeAction,
+    recordAction: hooks.recordAction,
+    updateActionOutcome: hooks.updateActionOutcome,
+    recordFeedback: hooks.recordFeedback,
+    listFeedback: hooks.listFeedback,
     decideAction,
     verifyWarrantPreFlight,
     completeAction,
