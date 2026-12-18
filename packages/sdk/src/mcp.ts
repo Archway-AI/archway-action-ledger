@@ -1,7 +1,10 @@
 import {
   ProposeActionInputSchema,
+  RecordActionInputSchema,
+  UpdateOutcomeInputSchema,
   verifyReceiptChain,
   verifyReceiptRecord,
+  type FeedbackSignal,
 } from "@archwayai/action-ledger-core";
 import type { ActionLedgerClient } from "./client.ts";
 
@@ -10,11 +13,14 @@ import type { ActionLedgerClient } from "./client.ts";
  *
  * Exposes strictly agent-safe tools:
  * - `action_ledger_propose`
+ * - `action_ledger_record`
  * - `action_ledger_status`
  * - `action_ledger_complete`
+ * - `action_ledger_outcome`
+ * - `action_ledger_feedback` (read-only human direction/reinforcement context)
  * - `action_ledger_receipts`
  *
- * Hard invariant: agents NEVER receive an approve/decide tool over MCP.
+ * Hard invariant: agents NEVER receive an approve/decide/write-feedback tool over MCP.
  */
 
 export const MCP_TOOLS = [
@@ -35,8 +41,36 @@ export const MCP_TOOLS = [
         amountCents: { type: "integer" },
         currency: { type: "string" },
         summary: { type: "string" },
+        rationale: { type: "string", description: "Why this action is being proposed" },
         runId: { type: "string" },
+        trace: {
+          type: "object",
+          description: "Optional external trace pointer { provider, traceId, spanId, url }",
+        },
         expiresInSeconds: { type: "integer" },
+      },
+    },
+  },
+  {
+    name: "action_ledger_record",
+    description:
+      "Record a pre-approved or observed agent action/decision with why, context, trace pointer, and outcome in one call.",
+    inputSchema: {
+      type: "object",
+      required: ["action", "target", "input"],
+      properties: {
+        action: { type: "string", description: "Dot-namespaced action (e.g. gorgias.reply.send)" },
+        target: { type: "string", description: "Target entity ref (e.g. ticket:42)" },
+        input: { type: "object", description: "Action arguments (canonically hashed)" },
+        subject: { type: "string" },
+        risk: { type: "string", enum: ["low", "standard", "high", "critical"] },
+        amountCents: { type: "integer" },
+        currency: { type: "string" },
+        summary: { type: "string" },
+        rationale: { type: "string", description: "Why the agent took this action" },
+        runId: { type: "string" },
+        trace: { type: "object" },
+        outcome: { type: "object", description: "{ status, summary?, providerRef?, metrics? }" },
       },
     },
   },
@@ -62,6 +96,41 @@ export const MCP_TOOLS = [
         providerRef: { type: "string" },
         errorCode: { type: "string" },
         summary: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "action_ledger_outcome",
+    description:
+      "Attach or update a delayed real-world outcome and trace pointer on an existing action.",
+    inputSchema: {
+      type: "object",
+      required: ["actionId", "status"],
+      properties: {
+        actionId: { type: "string" },
+        status: {
+          type: "string",
+          enum: ["succeeded", "failed", "unknown", "positive", "neutral", "negative", "reverted"],
+        },
+        summary: { type: "string" },
+        providerRef: { type: "string" },
+        errorCode: { type: "string" },
+        metrics: { type: "object" },
+        trace: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "action_ledger_feedback",
+    description:
+      "Read recent human direction, corrections, and reinforcements for an action pattern (passive guidance).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", description: "Exact action or prefix glob (e.g. gorgias.*)" },
+        signal: { type: "string", enum: ["reinforce", "direct", "correct"] },
+        limit: { type: "integer", description: "Number of recent items (recommended 1..5)" },
+        format: { type: "string", enum: ["markdown", "json"] },
       },
     },
   },
@@ -101,7 +170,7 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
       result: {
         protocolVersion: requestedVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "archway-action-ledger", version: "0.1.3" },
+        serverInfo: { name: "archway-action-ledger", version: "0.2.0" },
       },
     };
   }
@@ -116,6 +185,9 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
       if (name === "action_ledger_propose") {
         const parsed = ProposeActionInputSchema.parse(args);
         data = await ledger.propose(parsed);
+      } else if (name === "action_ledger_record") {
+        const parsed = RecordActionInputSchema.parse(args);
+        data = await ledger.record(parsed);
       } else if (name === "action_ledger_status") {
         data = await ledger.getAction(String(args["actionId"] ?? ""));
       } else if (name === "action_ledger_complete") {
@@ -126,6 +198,28 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
           ...(args["errorCode"] ? { errorCode: String(args["errorCode"]) } : {}),
           ...(args["summary"] ? { summary: String(args["summary"]) } : {}),
         });
+      } else if (name === "action_ledger_outcome") {
+        const actionId = String(args["actionId"] ?? "");
+        const { actionId: _ignored, ...rest } = args;
+        const parsed = UpdateOutcomeInputSchema.parse(rest);
+        data = await ledger.outcome(actionId, parsed);
+      } else if (name === "action_ledger_feedback") {
+        const fmt = String(args["format"] ?? "markdown");
+        const q = {
+          ...(args["action"] ? { action: String(args["action"]) } : {}),
+          ...(args["signal"] ? { signal: String(args["signal"]) as FeedbackSignal } : {}),
+          limit: typeof args["limit"] === "number" ? args["limit"] : 5,
+        };
+        if (fmt === "json") {
+          data = await ledger.listFeedback(q);
+        } else {
+          const md = await ledger.getGuidanceMarkdown(q);
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: md }] },
+          };
+        }
       } else if (name === "action_ledger_receipts") {
         const actionId = args["actionId"] ? String(args["actionId"]) : undefined;
         if (actionId) {

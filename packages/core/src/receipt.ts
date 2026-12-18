@@ -8,6 +8,7 @@ export const GENESIS_PREV_HASH = "0".repeat(64);
 
 export const RECEIPT_VERBS = [
   "action.proposed",
+  "action.recorded",
   "action.approved",
   "action.declined",
   "action.denied",
@@ -15,8 +16,10 @@ export const RECEIPT_VERBS = [
   "action.succeeded",
   "action.failed",
   "action.outcome_unknown",
+  "action.outcome_updated",
   "action.reconciled",
   "action.expired",
+  "feedback.recorded",
   "kill_switch.engaged",
   "kill_switch.released",
   "policy.updated",

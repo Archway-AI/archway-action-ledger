@@ -80,20 +80,20 @@ GRANT USAGE ON SCHEMA public TO :"app_role";
 REVOKE ALL ON TABLE
   "user", "session", "account", "verification",
   al_orgs, al_members, al_api_keys, al_policies, al_kill_switches,
-  al_actions, al_decisions, al_warrants, al_receipts
+  al_actions, al_decisions, al_feedback, al_warrants, al_receipts
 FROM PUBLIC;
 
 REVOKE ALL ON TABLE
   "user", "session", "account", "verification",
   al_orgs, al_members, al_api_keys, al_policies, al_kill_switches,
-  al_actions, al_decisions, al_warrants, al_receipts
+  al_actions, al_decisions, al_feedback, al_warrants, al_receipts
 FROM :"app_role";
 
 -- Better Auth tables require full CRUD for session/account/verification lifecycle
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "user", "session", "account", "verification" TO :"app_role";
 
 -- Append-only / immutable Action Ledger tables (NO UPDATE, NO DELETE, NO TRUNCATE)
-GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_receipts TO :"app_role";
+GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_feedback, al_receipts TO :"app_role";
 
 -- Stateful Action Ledger tables (NO DELETE)
 GRANT SELECT, INSERT, UPDATE ON TABLE al_api_keys, al_policies, al_kill_switches, al_actions, al_warrants TO :"app_role";

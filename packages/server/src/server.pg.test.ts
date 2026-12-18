@@ -86,7 +86,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // Clean slate for test tables; disable truncate trigger ONLY during test-harness reset.
       await pool.query(`ALTER TABLE al_receipts DISABLE TRIGGER trg_al_receipts_no_truncate`);
       await pool.query(
-        `TRUNCATE al_decisions, al_warrants, al_actions, al_kill_switches, al_policies, al_api_keys, al_members, al_orgs, "session", "account", "verification", "user" CASCADE`,
+        `TRUNCATE al_feedback, al_decisions, al_warrants, al_actions, al_kill_switches, al_policies, al_api_keys, al_members, al_orgs, "session", "account", "verification", "user" CASCADE`,
       );
       await pool.query(`TRUNCATE al_receipts`);
       await pool.query(`ALTER TABLE al_receipts ENABLE TRIGGER trg_al_receipts_no_truncate`);
@@ -925,16 +925,16 @@ describe.skipIf(!TEST_DATABASE_URL)(
       await pool.query(`GRANT CONNECT ON DATABASE "${dbNameRes.rows[0]!.db}" TO ${appRole}`);
       await pool.query(`GRANT USAGE ON SCHEMA public TO ${appRole}`);
       await pool.query(
-        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_warrants, al_receipts FROM PUBLIC`,
+        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_feedback, al_warrants, al_receipts FROM PUBLIC`,
       );
       await pool.query(
-        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_warrants, al_receipts FROM ${appRole}`,
+        `REVOKE ALL ON TABLE "user", "session", "account", "verification", al_orgs, al_members, al_api_keys, al_policies, al_kill_switches, al_actions, al_decisions, al_feedback, al_warrants, al_receipts FROM ${appRole}`,
       );
       await pool.query(
         `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "user", "session", "account", "verification" TO ${appRole}`,
       );
       await pool.query(
-        `GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_receipts TO ${appRole}`,
+        `GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_feedback, al_receipts TO ${appRole}`,
       );
       await pool.query(
         `GRANT SELECT, INSERT, UPDATE ON TABLE al_api_keys, al_policies, al_kill_switches, al_actions, al_warrants TO ${appRole}`,
@@ -1163,6 +1163,36 @@ describe.skipIf(!TEST_DATABASE_URL)(
         });
         expect(compRes.status).toBe(200);
 
+        // 4b. Hook record + human feedback also work under al_app_runtime
+        const lpRecRes = await runtimeApp.request("/v1/actions/record", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgC.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "cli.shell.run",
+            target: "repo:gamma",
+            input: { cmd: "pnpm test" },
+            rationale: "Ran unit tests before push",
+          }),
+        });
+        expect(lpRecRes.status).toBe(201);
+        const lpRec = (await lpRecRes.json()) as { action: { id: string } };
+        const lpFbRes = await runtimeApp.request(
+          `/v1/orgs/${orgC.orgId}/actions/${lpRec.action.id}/feedback`,
+          {
+            method: "POST",
+            headers: {
+              cookie: runtimeCookie,
+              origin: previewOrigin,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ signal: "reinforce" }),
+          },
+        );
+        expect(lpFbRes.status).toBe(201);
+
         // 5. Cross-org read refused and direct un-scoped SQL returns 0 rows + blocks destructive DML
         expect(
           (
@@ -1172,12 +1202,19 @@ describe.skipIf(!TEST_DATABASE_URL)(
           ).status,
         ).toBe(404);
         expect((await runtimePool.query(`SELECT id FROM al_actions`)).rows).toHaveLength(0);
+        expect((await runtimePool.query(`SELECT id FROM al_feedback`)).rows).toHaveLength(0);
         await expect(runtimePool.query(`DELETE FROM al_actions`)).rejects.toThrow(
           /permission denied/i,
         );
         await expect(
           runtimePool.query(`UPDATE al_decisions SET verdict = 'decline'`),
         ).rejects.toThrow(/permission denied/i);
+        await expect(
+          runtimePool.query(`UPDATE al_feedback SET signal = 'correct'`),
+        ).rejects.toThrow(/permission denied/i);
+        await expect(runtimePool.query(`DELETE FROM al_feedback`)).rejects.toThrow(
+          /permission denied/i,
+        );
         await expect(runtimePool.query(`UPDATE al_receipts SET verb = 'tampered'`)).rejects.toThrow(
           /permission denied/i,
         );
@@ -1191,5 +1228,286 @@ describe.skipIf(!TEST_DATABASE_URL)(
         await runtimePool.end();
       }
     }, 30_000);
+
+    it("supports 1-call record hooks, policy-violation flagging, delayed outcomes, human feedback, and trace-joined exports", async () => {
+      // 1. Unmanaged action records cleanly without policy setup (`agent_reported`, zero warrant)
+      const recRes = await app.request("/v1/actions/record", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "hook-rec-1",
+        },
+        body: JSON.stringify({
+          action: "claude.git.commit",
+          target: "repo:storefront",
+          input: { files: 3 },
+          summary: "Committed checkout tax fix",
+          rationale: "Fixed rounding mismatch on discounted shipping",
+          runId: "run_hook_01",
+          trace: {
+            provider: "eve",
+            traceId: "tr_abc123",
+            spanId: "sp_01",
+            url: "https://traces.example.com/tr_abc123",
+          },
+          outcome: { status: "succeeded", summary: "Commit pushed to feature branch" },
+        }),
+      });
+      expect(recRes.status).toBe(201);
+      const recJson = (await recRes.json()) as {
+        action: {
+          id: string;
+          status: string;
+          attestation: string;
+          policyReason: string;
+          policyViolation: boolean;
+          rationale: string;
+          trace: { provider?: string; traceId?: string; url?: string };
+          outcome: { status: string };
+        };
+        warrant?: string;
+        receipt: { verb: string; body: Record<string, unknown> };
+        replayed: boolean;
+      };
+      expect(recJson.replayed).toBe(false);
+      expect(recJson.warrant).toBeUndefined();
+      expect(recJson.action.status).toBe("recorded");
+      expect(recJson.action.attestation).toBe("agent_reported");
+      expect(recJson.action.policyReason).toBe("unmanaged_action_observed");
+      expect(recJson.action.policyViolation).toBe(false);
+      expect(recJson.action.rationale).toContain("rounding mismatch");
+      expect(recJson.action.trace?.provider).toBe("eve");
+      expect(recJson.receipt.verb).toBe("action.recorded");
+      expect(JSON.stringify(recJson.receipt.body)).not.toContain("rounding mismatch");
+      expect(recJson.receipt.body["rationaleSha256"]).toMatch(/^[0-9a-f]{64}$/);
+
+      // Idempotent replay returns 200 and same action ID; mismatched payload returns 409
+      const replayRes = await app.request("/v1/actions/record", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "hook-rec-1",
+        },
+        body: JSON.stringify({
+          action: "claude.git.commit",
+          target: "repo:storefront",
+          input: { files: 3 },
+          summary: "Committed checkout tax fix",
+          rationale: "Fixed rounding mismatch on discounted shipping",
+          runId: "run_hook_01",
+        }),
+      });
+      expect(replayRes.status).toBe(200);
+      expect(((await replayRes.json()) as { replayed: boolean }).replayed).toBe(true);
+
+      const conflictRes = await app.request("/v1/actions/record", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "hook-rec-1",
+        },
+        body: JSON.stringify({
+          action: "claude.git.commit",
+          target: "repo:different",
+          input: { files: 99 },
+        }),
+      });
+      expect(conflictRes.status).toBe(409);
+
+      // 2. Auto-allowed action tags `policy_auto`; bypassing explicit require_approval flags `policyViolation`
+      const autoRec = await app.request("/v1/actions/record", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:990",
+          input: { tag: "vip" },
+          rationale: "VIP threshold met",
+        }),
+      });
+      expect(autoRec.status).toBe(201);
+      expect(
+        ((await autoRec.json()) as { action: { attestation: string; policyViolation: boolean } })
+          .action,
+      ).toMatchObject({ attestation: "policy_auto", policyViolation: false });
+
+      const bypassRec = await app.request("/v1/actions/record", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:991",
+          input: { body: "Bypassed approval gate" },
+        }),
+      });
+      expect(bypassRec.status).toBe(201);
+      expect(
+        ((await bypassRec.json()) as { action: { attestation: string; policyViolation: boolean } })
+          .action,
+      ).toMatchObject({ attestation: "agent_reported", policyViolation: true });
+
+      const violationsRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions?policyViolation=true`,
+        { headers: { cookie: orgA.cookie } },
+      );
+      expect(violationsRes.status).toBe(200);
+      expect(
+        ((await violationsRes.json()) as { actions: Array<{ action: string }> }).actions.some(
+          (a) => a.action === "gorgias.note.add",
+        ),
+      ).toBe(true);
+
+      // 3. Delayed outcome update attaches real-world aftermath & receipt
+      const outRes = await app.request(`/v1/actions/${recJson.action.id}/outcome`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          status: "positive",
+          summary: "PR merged cleanly and production tax diff resolved",
+          metrics: { testsPassed: 42, reverted: false },
+        }),
+      });
+      expect(outRes.status).toBe(200);
+      const outJson = (await outRes.json()) as {
+        action: { outcome: { status: string; metrics?: Record<string, unknown> } };
+        receipt: { verb: string };
+      };
+      expect(outJson.action.outcome.status).toBe("positive");
+      expect(outJson.action.outcome.metrics?.["testsPassed"]).toBe(42);
+      expect(outJson.receipt.verb).toBe("action.outcome_updated");
+
+      // 4. Human-only feedback enforces 403 agent_not_allowed, cross-org 404, optional reason, & PII-free receipts
+      const agentFbRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${orgA.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ signal: "reinforce" }),
+        },
+      );
+      expect(agentFbRes.status).toBe(403);
+      expect(((await agentFbRes.json()) as { code: string }).code).toBe("agent_not_allowed");
+
+      const crossOrgFbRes = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgB.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ signal: "reinforce" }),
+        },
+      );
+      expect(crossOrgFbRes.status).toBe(404);
+
+      // 1-click reinforce with zero reason/note
+      const fb1 = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ signal: "reinforce" }),
+        },
+      );
+      expect(fb1.status).toBe(201);
+
+      // Corrective direction with optional reason & note (raw note stays out of al_receipts)
+      const fb2 = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            signal: "correct",
+            reasonCode: "missing_business_rule",
+            note: "Always run checkout rounding regression test before committing.",
+          }),
+        },
+      );
+      expect(fb2.status).toBe(201);
+      const fb2Json = (await fb2.json()) as {
+        receipt: { verb: string; body: Record<string, unknown> };
+      };
+      expect(fb2Json.receipt.verb).toBe("feedback.recorded");
+      expect(fb2Json.receipt.body["noteSha256"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(fb2Json.receipt.body)).not.toContain("regression test");
+
+      // 5. Machine GET /v1/feedback serves JSON, Markdown guidance, and trace-joined JSONL (strictly tenant-isolated)
+      const mdRes = await app.request("/v1/feedback?action=claude.*&format=markdown&limit=3", {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(mdRes.status).toBe(200);
+      const mdText = await mdRes.text();
+      expect(mdText).toContain("claude.git.commit");
+      expect(mdText).toContain("Always run checkout rounding regression test");
+
+      const jsonlRes = await app.request("/v1/feedback?action=claude.git.commit&format=jsonl", {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(jsonlRes.status).toBe(200);
+      const jsonlLines = (await jsonlRes.text())
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { runId: string; trace: { traceId: string }; signal: string });
+      expect(jsonlLines.length).toBe(2);
+      expect(jsonlLines[0]?.runId).toBe("run_hook_01");
+      expect(jsonlLines[0]?.trace?.traceId).toBe("tr_abc123");
+
+      // Tenant isolation: Org B sees zero feedback rows from Org A
+      const orgBFb = await app.request("/v1/feedback?format=json", {
+        headers: { authorization: `Bearer ${orgB.apiKey}` },
+      });
+      expect(orgBFb.status).toBe(200);
+      expect(((await orgBFb.json()) as { feedback: unknown[] }).feedback).toHaveLength(0);
+
+      // 6. Brief returns live autonomy rollup, policyViolations, and feedbackCounts; chain stays valid offline
+      const briefRes = await app.request(`/v1/orgs/${orgA.orgId}/brief`, {
+        headers: { cookie: orgA.cookie },
+      });
+      expect(briefRes.status).toBe(200);
+      const briefJson = (await briefRes.json()) as {
+        policyViolations: number;
+        feedbackCounts: Record<string, number>;
+        autonomyRollup: Array<{ action: string; totalActions: number }>;
+      };
+      expect(briefJson.policyViolations).toBeGreaterThanOrEqual(1);
+      expect(briefJson.feedbackCounts["reinforce"]).toBeGreaterThanOrEqual(1);
+      expect(briefJson.autonomyRollup.some((r) => r.action === "claude.git.commit")).toBe(true);
+
+      const allRecsRes = await app.request(`/v1/orgs/${orgA.orgId}/receipts?limit=500`, {
+        headers: { cookie: orgA.cookie },
+      });
+      const allRecs = (await allRecsRes.json()) as {
+        receipts: Parameters<typeof verifyReceiptChain>[0];
+        verification: { ok: boolean };
+      };
+      expect(allRecs.verification.ok).toBe(true);
+      expect(verifyReceiptChain(allRecs.receipts, { expectedOrgId: orgA.orgId }).ok).toBe(true);
+    });
   },
 );

@@ -140,6 +140,12 @@ async function main() {
       currency: "USD",
       agentName: "eve-cx-agent",
       summary: "Issue $125.00 USD refund on synthetic order #9912 (exceeds $50 auto cap)",
+      rationale: "Order arrived 6 days past guaranteed date; customer requested full refund.",
+      trace: {
+        provider: "eve",
+        traceId: "tr_demo_9912",
+        url: "https://example.com/traces/tr_demo_9912",
+      },
       input: {
         orderId: "9912",
         amountCents: 12500,
@@ -161,6 +167,28 @@ async function main() {
           notice: "Deterministic preview bound inside canonical payload digest.",
         },
       },
+    });
+
+    const obs = await ledger.record({
+      action: "claude.git.commit",
+      target: "repo:fieldwork-storefront",
+      risk: "low",
+      agentName: "claude-code",
+      summary: "Committed checkout tax rounding fix on feature branch",
+      rationale: "Fixed 1-cent rounding mismatch when store credit combines with free shipping.",
+      runId: "run_demo_cli_01",
+      trace: {
+        provider: "claude-code",
+        traceId: "sess_demo_01",
+        url: "https://example.com/traces/sess_demo_01",
+      },
+      input: { branch: "fix/tax-rounding", filesChanged: 2 },
+      outcome: { status: "succeeded", summary: "42 unit tests passed; commit pushed" },
+    });
+    await ledger.outcome(obs.action.id, {
+      status: "positive",
+      summary: "PR merged cleanly after CI green",
+      metrics: { testsPassed: 42 },
     });
 
     const unk = await ledger.propose({

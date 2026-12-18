@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import type { CockpitAction } from "./lib/api";
 import {
   deriveImpactPreview,
+  extractSafeEvidence,
   formatMoney,
   humanizePolicyReason,
   isSafeCardText,
   projectDecisionCard,
+  safeTraceUrl,
 } from "./lib/impact-preview";
 
 const cockpitRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,13 +40,72 @@ function makeAction(overrides: Partial<CockpitAction> = {}): CockpitAction {
 }
 
 describe("apps/cockpit invariants", () => {
-  it("uses public @archwayai/ui@^0.2.1 with zero vendored tarballs or @base-ui/react", () => {
+  it("uses public @archwayai/ui@^0.10.0 with zero vendored tarballs or @base-ui/react", () => {
     const pkg = JSON.parse(readFileSync(join(cockpitRoot, "package.json"), "utf8")) as {
       dependencies: Record<string, string>;
     };
-    expect(pkg.dependencies["@archwayai/ui"]).toMatch(/^\^0\.2\.[1-9]|^\^0\.[3-9]\./);
+    expect(pkg.dependencies["@archwayai/ui"]).toMatch(/^\^0\.(?:2\.[1-9]|[3-9]\.|[1-9]\d\.)/);
     expect(pkg.dependencies["@base-ui/react"]).toBeUndefined();
     expect(Object.keys(pkg.dependencies).some((dep) => dep.startsWith("@archway-ai/"))).toBe(false);
+  });
+
+  it("enforces Archway New v3 app surface typography & Activity/Brief read-only invariants", () => {
+    const layoutSrc = readFileSync(join(cockpitRoot, "src/app/layout.tsx"), "utf8");
+    expect(layoutSrc).toContain('data-ds-surface="app"');
+    expect(layoutSrc).toContain("Instrument_Sans");
+    expect(layoutSrc).toContain("Geist_Mono");
+    expect(layoutSrc).not.toContain("Inter");
+
+    const activitySrc = readFileSync(join(cockpitRoot, "src/app/activity/page.tsx"), "utf8");
+    expect(activitySrc).toContain("Reinforce (+)");
+    expect(activitySrc).toContain("submitFeedback");
+  });
+
+  it("extracts fail-closed EvidenceThumb props and validates trace URLs safely", () => {
+    expect(
+      extractSafeEvidence(
+        makeAction({
+          input: {
+            evidence: {
+              url: "https://cdn.example.com/damage-photo.png",
+              alt: "Damaged cover preview",
+              mode: "blur_with_details_link",
+              badge: "Photo QA",
+            },
+          },
+        }),
+        "#details-1",
+      ),
+    ).toEqual({
+      src: "https://cdn.example.com/damage-photo.png",
+      alt: "Damaged cover preview",
+      mode: "blur_with_details_link",
+      badge: "Photo QA",
+      detailsHref: "#details-1",
+    });
+
+    // Reject javascript: URLs and unknown modes fail-closed to omit_link_only
+    expect(
+      extractSafeEvidence(
+        makeAction({
+          input: {
+            evidence: { url: "javascript:alert(1)", mode: "inline", alt: "alice@example.com" },
+          },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      extractSafeEvidence(
+        makeAction({
+          input: { evidence: { mode: "unknown_mode", alt: "alice@example.com" } },
+        }),
+      ),
+    ).toEqual({ alt: "Action evidence preview", mode: "omit_link_only" });
+
+    expect(safeTraceUrl({ trace: { url: "https://traces.example.com/tr_1" } })).toBe(
+      "https://traces.example.com/tr_1",
+    );
+    expect(safeTraceUrl({ trace: { url: "javascript:alert(1)" } })).toBeNull();
   });
 
   it("keeps Executive Brief strictly read-only with zero approval buttons", () => {

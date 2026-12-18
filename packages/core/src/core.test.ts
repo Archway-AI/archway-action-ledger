@@ -6,18 +6,23 @@ import {
   DIGEST_DOMAINS,
   GENESIS_PREV_HASH,
   PolicyDocumentSchema,
+  RecordActionInputSchema,
+  RecordFeedbackInputSchema,
+  UpdateOutcomeInputSchema,
   buildReceipt,
   canonicalDigest,
   canonicalize,
   deriveSubjectPepper,
   evaluateAutonomyTransition,
   evaluatePolicy,
+  formatFeedbackAsMarkdown,
   formatId,
   hashSubjectRef,
   isTypedId,
   newId,
   parseIdToUuid,
   signWarrant,
+  summarizeAgentAutonomy,
   uuidv7,
   verifyReceiptChain,
   verifyReceiptRecord,
@@ -380,6 +385,110 @@ describe("@archwayai/action-ledger-core", () => {
         rollbacks: 1,
       }).nextRung,
     ).toBe("auto_demoted");
+
+    const summary = summarizeAgentAutonomy({
+      agentId: "agt_cx",
+      agentName: "CX Helper",
+      action: "gorgias.note.add",
+      currentRung: "human_approved",
+      totalActions: 14,
+      cleanApprovals: 7,
+      reinforcements: 4,
+      directions: 0,
+      penalizedCorrections: 0,
+      rollbacks: 0,
+    });
+    expect(summary.totalActions).toBe(14);
+    expect(summary.cleanRatePct).toBe(100);
+    expect(summary.verdict.nextRung).toBe("policy_autonomous_capped");
+    expect(summary.verdict.requiresHumanSignoff).toBe(true);
+
+    const unreviewed = summarizeAgentAutonomy({
+      agentId: "agt_cx",
+      agentName: null,
+      action: "gorgias.tag.add",
+      currentRung: "shadow",
+      totalActions: 5,
+      cleanApprovals: 0,
+      reinforcements: 0,
+      directions: 0,
+      penalizedCorrections: 0,
+      rollbacks: 0,
+    });
+    expect(unreviewed.cleanRatePct).toBeNull();
+  });
+
+  it("validates hook record, outcome, optional-reason feedback schemas and passive markdown", () => {
+    expect(isTypedId("feedback", newId("feedback"))).toBe(true);
+
+    const rec = RecordActionInputSchema.parse({
+      action: "gorgias.reply.send",
+      target: "ticket:48291",
+      input: { template: "delay_apology" },
+      rationale: "Order delayed 5 days; followed replacement SLA.",
+      trace: {
+        provider: "eve",
+        traceId: "tr_1",
+        spanId: "sp_1",
+        url: "https://traces.example.com/1",
+      },
+      outcome: { status: "succeeded", summary: "Sent reply", metrics: { latencyMs: 420 } },
+    });
+    expect(rec.risk).toBe("standard");
+    expect(rec.trace?.provider).toBe("eve");
+
+    // Reject javascript: URLs in trace pointers
+    expect(
+      RecordActionInputSchema.safeParse({
+        action: "gorgias.reply.send",
+        target: "ticket:1",
+        input: {},
+        trace: { url: "javascript:alert(1)" },
+      }).success,
+    ).toBe(false);
+
+    // Feedback reasonCode & note are strictly optional (1-click frictionless coaching)
+    expect(RecordFeedbackInputSchema.safeParse({ signal: "reinforce" }).success).toBe(true);
+    expect(RecordFeedbackInputSchema.safeParse({ signal: "correct" }).success).toBe(true);
+    expect(
+      RecordFeedbackInputSchema.safeParse({
+        signal: "correct",
+        reasonCode: "wrong_tone_or_creative",
+        note: "Keep refund confirmations concise and under 3 sentences.",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      UpdateOutcomeInputSchema.safeParse({
+        status: "positive",
+        summary: "Customer replied 5/5 CSAT",
+        metrics: { csat: 5, reopened: false },
+      }).success,
+    ).toBe(true);
+
+    const md = formatFeedbackAsMarkdown([
+      {
+        action: "gorgias.reply.send",
+        signal: "correct",
+        reasonCode: "wrong_tone_or_creative",
+        note: "Keep apology replies concise.\nAvoid legal jargon.",
+        rationale: null,
+        createdAt: "2026-12-18T12:00:00.000Z",
+      },
+      {
+        action: "shopify.refund.create",
+        signal: "reinforce",
+        reasonCode: "great_judgment",
+        note: "Good call escalating high-value damage claim.",
+        rationale: null,
+        createdAt: "2026-12-18T12:05:00.000Z",
+      },
+    ]);
+    expect(md).toContain("## Corrections (avoid repeating)");
+    expect(md).toContain(
+      "`gorgias.reply.send` [wrong_tone_or_creative]: Keep apology replies concise. Avoid legal jargon.",
+    );
+    expect(md).toContain("## Reinforced (keep doing)");
   });
 
   it("matches language-agnostic conformance/v1/vectors.json byte-for-byte", () => {

@@ -4,13 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import {
   DecisionCard,
   DeclineReasonPicker,
+  EvidenceThumb,
   ImpactPreview,
   ReceiptAuditSection,
   type DeclineReasonCode,
 } from "@archwayai/ui/decision";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
 import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
-import { projectDecisionCard } from "../../lib/impact-preview";
+import { extractSafeEvidence, projectDecisionCard, safeTraceUrl } from "../../lib/impact-preview";
 
 export default function RequestsPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
@@ -41,12 +42,13 @@ export default function RequestsPage() {
       setOrgId(targetOrg);
       if (!targetOrg) return;
 
-      const [pendingRes, unknownRes] = await Promise.all([
+      const [pendingRes, unknownRes, violationRes] = await Promise.all([
         cockpitApi.listActions(targetOrg, { status: "pending_approval", limit: 500 }),
         cockpitApi.listActions(targetOrg, { status: "outcome_unknown", limit: 500 }),
+        cockpitApi.listActions(targetOrg, { policyViolation: true, limit: 100 }),
       ]);
       const combined = new Map<string, CockpitAction>();
-      for (const a of [...unknownRes.actions, ...pendingRes.actions]) {
+      for (const a of [...violationRes.actions, ...unknownRes.actions, ...pendingRes.actions]) {
         combined.set(a.id, a);
       }
       if (requestedAction && !combined.has(requestedAction)) {
@@ -162,6 +164,7 @@ export default function RequestsPage() {
     };
   }, [orgId, load]);
 
+  const policyAlerts = actions.filter((a) => a.policyViolation);
   const unknownOutcomes = actions.filter((a) => a.status === "outcome_unknown");
   const waiting = actions.filter((a) => a.status === "pending_approval");
 
@@ -215,11 +218,12 @@ export default function RequestsPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-6">
+    <div className="mx-auto flex min-w-0 max-w-2xl flex-col gap-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Needs you</h1>
           <p className="text-sm text-ds-muted">
+            {policyAlerts.length > 0 ? `${policyAlerts.length} policy alerts · ` : ""}
             {unknownOutcomes.length} needs resolution · {waiting.length} waiting for approval
           </p>
         </div>
@@ -267,6 +271,47 @@ export default function RequestsPage() {
               </a>
             </CardContent>
           </Card>
+        </section>
+      ) : null}
+
+      {policyAlerts.length > 0 ? (
+        <section aria-label="Policy alerts" className="flex flex-col gap-3">
+          <h2 className="text-xs font-semibold tracking-wider text-ds-danger uppercase">
+            Policy alerts (observed bypass or deny match)
+          </h2>
+          {policyAlerts.map((a) => {
+            const traceHref = safeTraceUrl(a);
+            return (
+              <Card key={a.id} className="border-ds-danger/60">
+                <CardHeader>
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="text-base">{a.summary ?? a.action}</CardTitle>
+                    <Badge tone="err">policy_violation</Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-2 text-sm text-ds-muted">
+                  <p>
+                    Action <span className="aui-mono">{a.action}</span> on{" "}
+                    <span className="aui-mono">{a.target}</span> · Agent{" "}
+                    <span className="aui-mono">{a.agentName ?? a.agentId}</span>
+                  </p>
+                  {a.rationale ? (
+                    <p className="text-xs text-ds-foreground">Why: {a.rationale}</p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <a href="/activity" className="underline">
+                      Review &amp; coach in Activity →
+                    </a>
+                    {traceHref ? (
+                      <a href={traceHref} target="_blank" rel="noreferrer" className="underline">
+                        Open full trace →
+                      </a>
+                    ) : null}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </section>
       ) : null}
 
@@ -345,9 +390,12 @@ export default function RequestsPage() {
         ) : (
           waiting.map((a) => {
             const card = projectDecisionCard(a);
+            const evidence = extractSafeEvidence(a, `#details-${a.id}`);
+            const traceHref = safeTraceUrl(a);
             const isExpanded = expandedId === a.id;
             return (
               <div key={a.id} className="flex flex-col gap-2">
+                {evidence ? <EvidenceThumb {...evidence} className="max-h-48 w-full" /> : null}
                 <DecisionCard
                   eyebrow={card.eyebrow}
                   urgencyLabel={`${a.risk} risk`}
@@ -361,7 +409,17 @@ export default function RequestsPage() {
                   onDecline={() => setDecliningId(decliningId === a.id ? null : a.id)}
                   detailsHref={`#details-${a.id}`}
                 />
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-end gap-4">
+                  {traceHref ? (
+                    <a
+                      href={traceHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-ds-muted underline hover:text-ds-foreground"
+                    >
+                      Open full trace →
+                    </a>
+                  ) : null}
                   <button
                     type="button"
                     aria-expanded={isExpanded}

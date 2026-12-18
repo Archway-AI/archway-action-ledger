@@ -1,7 +1,18 @@
-import type { ImpactPreviewMetric, ImpactPreviewProps, ImpactTone } from "@archwayai/ui/decision";
+import type {
+  EvidenceRenderMode,
+  EvidenceThumbProps,
+  ImpactPreviewMetric,
+  ImpactPreviewProps,
+  ImpactTone,
+} from "@archwayai/ui/decision";
 import type { CockpitAction } from "./api";
 
 const ALLOWED_TONES = new Set<ImpactTone>(["neutral", "positive", "warning", "danger"]);
+const ALLOWED_EVIDENCE_MODES = new Set<EvidenceRenderMode>([
+  "inline",
+  "blur_with_details_link",
+  "omit_link_only",
+]);
 const MAX_METRICS = 6;
 const CURRENCY_CODE_RE = /^[A-Z]{3}$/;
 
@@ -28,6 +39,7 @@ const POLICY_REASON_LABELS: Record<string, string> = {
   exceeds_max_amount_cap: "Exceeds single-action spend cap",
   exceeds_daily_spend_cap: "Exceeds daily auto-spend cap",
   policy_auto_allowed: "Within autonomous policy",
+  unmanaged_action_observed: "Observed via post-hook",
   "kill_switch_active:org": "Blocked by org kill switch",
   "kill_switch_active:agent": "Blocked by agent kill switch",
   "kill_switch_active:action": "Blocked by action kill switch",
@@ -185,9 +197,65 @@ export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
     ? `Target: ${action.target.trim()}`
     : "Governed action impact";
 
+  const safeRationale = isSafeCardText(action.rationale, 180)
+    ? `Why: ${action.rationale.trim()}`
+    : undefined;
+
   return {
     scopeLabel,
     metrics,
+    ...(safeRationale ? { notice: safeRationale } : {}),
+  };
+}
+
+/** Validates an external trace link strictly to http(s) URLs. */
+export function safeTraceUrl(action: Pick<CockpitAction, "trace">): string | null {
+  const raw = action.trace?.url;
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts an optional digest-bound visual preview from `action.input.evidence` with fail-closed
+ * render-mode validation and zero-PII alt/badge scrubbing for `<EvidenceThumb />`.
+ */
+export function extractSafeEvidence(
+  action: Pick<CockpitAction, "input">,
+  detailsHref?: string,
+): EvidenceThumbProps | null {
+  const raw = action.input?.["evidence"];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const modeRaw = obj["mode"];
+  const mode: EvidenceRenderMode =
+    typeof modeRaw === "string" && ALLOWED_EVIDENCE_MODES.has(modeRaw as EvidenceRenderMode)
+      ? (modeRaw as EvidenceRenderMode)
+      : "omit_link_only";
+  const alt = isSafeCardText(obj["alt"], 120) ? obj["alt"].trim() : "Action evidence preview";
+  const badge = isSafeCardText(obj["badge"], 48) ? obj["badge"].trim() : undefined;
+  let src: string | undefined;
+  if (typeof obj["url"] === "string") {
+    try {
+      const parsed = new URL(obj["url"]);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        src = parsed.toString();
+      }
+    } catch {
+      src = undefined;
+    }
+  }
+  if (!src && mode !== "omit_link_only") return null;
+  return {
+    ...(src ? { src } : {}),
+    alt,
+    mode,
+    ...(badge ? { badge } : {}),
+    ...(detailsHref ? { detailsHref } : {}),
   };
 }
 

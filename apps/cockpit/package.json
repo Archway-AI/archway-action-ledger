@@ -1,8 +1,8 @@
 {
   "name": "@archwayai/action-ledger-cockpit",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
-  "description": "Archway Action Ledger Cockpit — calm 4-screen human Decision UI built directly on public @archwayai/ui@0.2.1.",
+  "description": "Archway Action Ledger Cockpit — calm Decision Inbox, Activity Review, and verifiable Receipt UI built on public @archwayai/ui.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@archwayai/action-ledger-server": "workspace:*",
-    "@archwayai/ui": "^0.2.1",
+    "@archwayai/ui": "^0.10.0",
     "@tailwindcss/postcss": "4.3.3",
     "lucide-react": "^0.577.0",
     "next": "16.4.6",

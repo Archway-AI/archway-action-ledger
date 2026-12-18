@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ActionOutcome,
+  AttestationMode,
   ChainVerificationResult,
+  FeedbackEntry,
+  FeedbackSignal,
   PolicyEvaluationResult,
   ProposeActionInput,
   ReceiptRecord,
+  RecordActionInput,
   RefusalEnvelope,
+  TraceRef,
+  UpdateOutcomeInput,
 } from "@archwayai/action-ledger-core";
 
 export interface ActionLedgerClientOptions {
@@ -27,6 +34,11 @@ export interface ActionSnapshot {
   readonly agentId?: string;
   readonly agentName?: string | null;
   readonly runId?: string | null;
+  readonly rationale?: string | null;
+  readonly attestation?: AttestationMode;
+  readonly trace?: TraceRef | null;
+  readonly outcome?: (ActionOutcome & { readonly updatedAt?: string }) | null;
+  readonly policyViolation?: boolean;
   readonly status: string;
   readonly policyReason: string;
   readonly approvalUrl: string;
@@ -57,6 +69,42 @@ export interface ActionDetailResponse {
 export interface CompleteResponse {
   readonly action: ActionSnapshot;
   readonly receipt: ReceiptRecord;
+}
+
+export interface RecordResponse {
+  readonly action: ActionSnapshot;
+  readonly receipt: ReceiptRecord;
+  readonly replayed: boolean;
+}
+
+export interface FeedbackQueryOptions {
+  readonly action?: string;
+  readonly agentId?: string;
+  readonly signal?: FeedbackSignal;
+  readonly limit?: number;
+}
+
+export interface WrapOptions<TInput, TOutput> {
+  readonly action: string;
+  /** `"govern"` (default, fail-closed warrant gate) or `"observe"` (1-call post-execution record). */
+  readonly mode?: "govern" | "observe";
+  readonly risk?: ProposeActionInput["risk"];
+  readonly requireApproval?: boolean | ((input: TInput) => boolean);
+  readonly target: (input: TInput) => string;
+  readonly subject?: (input: TInput) => string | undefined;
+  readonly summary?: (input: TInput) => string | undefined;
+  readonly rationale?: (input: TInput) => string | undefined;
+  readonly trace?: (input: TInput) => TraceRef | undefined;
+  readonly amountCents?: (input: TInput) => number | undefined;
+  readonly currency?: string;
+  readonly agentName?: string;
+  readonly runId?: string | ((input: TInput) => string | undefined);
+  readonly providerRefOf?: (result: TOutput) => string | undefined;
+  readonly idempotencyKey?: (input: TInput) => string | undefined;
+  readonly waitForApprovalMs?: number;
+  readonly onPendingApproval?: (action: ActionSnapshot) => void | Promise<void>;
+  /** Only applies to `mode: "observe"`: swallow ledger network errors instead of failing the wrapped call. */
+  readonly failOpen?: boolean;
 }
 
 export class ActionLedgerRefusalError extends Error {
@@ -112,6 +160,17 @@ export type GovernResult<T> =
       readonly action: ActionSnapshot;
       readonly approvalUrl: string;
     };
+
+function buildFeedbackQuery(queryOpts: FeedbackQueryOptions & { format?: string } = {}): string {
+  const params = new URLSearchParams();
+  if (queryOpts.action) params.set("action", queryOpts.action);
+  if (queryOpts.agentId) params.set("agentId", queryOpts.agentId);
+  if (queryOpts.signal) params.set("signal", queryOpts.signal);
+  if (queryOpts.limit !== undefined) params.set("limit", String(queryOpts.limit));
+  if (queryOpts.format) params.set("format", queryOpts.format);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
 
 export function createActionLedger(opts: ActionLedgerClientOptions) {
   const send = opts.fetch ?? fetch;
@@ -185,6 +244,57 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
   ): Promise<ProposeResponse> {
     const { data } = await request<ProposeResponse>("POST", "/v1/actions", spec, idempotencyKey);
     return data;
+  }
+
+  async function record(
+    spec: RecordActionInput,
+    idempotencyKey: string = randomUUID(),
+  ): Promise<RecordResponse> {
+    const { data } = await request<RecordResponse>(
+      "POST",
+      "/v1/actions/record",
+      spec,
+      idempotencyKey,
+    );
+    return data;
+  }
+
+  async function outcome(actionId: string, payload: UpdateOutcomeInput): Promise<CompleteResponse> {
+    const { data } = await request<CompleteResponse>(
+      "POST",
+      `/v1/actions/${encodeURIComponent(actionId)}/outcome`,
+      payload,
+    );
+    return data;
+  }
+
+  async function listFeedback(
+    qOpts: FeedbackQueryOptions = {},
+  ): Promise<{ readonly feedback: FeedbackEntry[] }> {
+    const { data } = await request<{ feedback: FeedbackEntry[] }>(
+      "GET",
+      `/v1/feedback${buildFeedbackQuery({ ...qOpts, format: "json" })}`,
+    );
+    return data;
+  }
+
+  async function getGuidanceMarkdown(qOpts: FeedbackQueryOptions = {}): Promise<string> {
+    const qs = buildFeedbackQuery({ ...qOpts, format: "markdown" });
+    const res = await send(`${ledgerUrl}/v1/feedback${qs}`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${opts.apiKey}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (res.status >= 400) {
+      throw new ActionLedgerRefusalError(res.status, {
+        code: `http_${res.status}`,
+        message: text || `Action Ledger answered HTTP ${res.status}`,
+        retryable: res.status >= 500,
+        next_action: "Verify ACTION_LEDGER_URL and API key scope (`actions:read`).",
+      });
+    }
+    return text;
   }
 
   async function getAction(actionId: string): Promise<ActionDetailResponse> {
@@ -415,15 +525,154 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     };
   }
 
+  /**
+   * 1-line wrapper around any existing function:
+   * - `mode: "observe"` runs the function and captures action, rationale, trace, and outcome via `record()`.
+   * - `mode: "govern"` (default) enforces the full fail-closed `propose -> warrant -> complete` lifecycle.
+   */
+  function wrap<TInput extends Record<string, unknown>, TOutput>(
+    fn: (input: TInput) => Promise<TOutput>,
+    wrapOpts: WrapOptions<TInput, TOutput>,
+  ): (input: TInput) => Promise<
+    | GovernResult<TOutput>
+    | {
+        readonly status: "recorded";
+        readonly result: TOutput;
+        readonly action: ActionSnapshot | null;
+        readonly receipt: ReceiptRecord | null;
+      }
+  > {
+    return async (input: TInput) => {
+      const amount = wrapOpts.amountCents?.(input);
+      const subject = wrapOpts.subject?.(input);
+      const summary = wrapOpts.summary?.(input);
+      const rationale = wrapOpts.rationale?.(input);
+      const trace = wrapOpts.trace?.(input);
+      const runId = typeof wrapOpts.runId === "function" ? wrapOpts.runId(input) : wrapOpts.runId;
+      const idemKey = wrapOpts.idempotencyKey?.(input);
+
+      if (wrapOpts.mode === "observe") {
+        try {
+          const result = await fn(input);
+          const providerRef = wrapOpts.providerRefOf?.(result);
+          try {
+            const recorded = await record(
+              {
+                action: wrapOpts.action,
+                target: wrapOpts.target(input),
+                input,
+                risk: wrapOpts.risk ?? "standard",
+                ...(subject ? { subject } : {}),
+                ...(summary ? { summary } : {}),
+                ...(rationale ? { rationale } : {}),
+                ...(trace ? { trace } : {}),
+                ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
+                ...(runId ? { runId } : {}),
+                ...(amount !== undefined
+                  ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
+                  : {}),
+                outcome: {
+                  status: "succeeded",
+                  ...(providerRef ? { providerRef } : {}),
+                },
+              },
+              idemKey,
+            );
+            return {
+              status: "recorded" as const,
+              result,
+              action: recorded.action,
+              receipt: recorded.receipt,
+            };
+          } catch (recordErr) {
+            if (wrapOpts.failOpen) {
+              return { status: "recorded" as const, result, action: null, receipt: null };
+            }
+            throw recordErr;
+          }
+        } catch (err) {
+          try {
+            await record(
+              {
+                action: wrapOpts.action,
+                target: wrapOpts.target(input),
+                input,
+                risk: wrapOpts.risk ?? "standard",
+                ...(subject ? { subject } : {}),
+                ...(summary ? { summary } : {}),
+                ...(rationale ? { rationale } : {}),
+                ...(trace ? { trace } : {}),
+                ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
+                ...(runId ? { runId } : {}),
+                ...(amount !== undefined
+                  ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
+                  : {}),
+                outcome: {
+                  status: "failed",
+                  errorCode: err instanceof Error ? err.name : "execution_error",
+                  summary:
+                    err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400),
+                },
+              },
+              idemKey,
+            );
+          } catch {
+            // preserve original business error
+          }
+          throw err;
+        }
+      }
+
+      const requireApproval =
+        typeof wrapOpts.requireApproval === "function"
+          ? wrapOpts.requireApproval(input)
+          : wrapOpts.requireApproval;
+      return govern(
+        {
+          action: wrapOpts.action,
+          target: wrapOpts.target(input),
+          input,
+          risk: wrapOpts.risk ?? "standard",
+          ...(requireApproval ? { requireApproval: true } : {}),
+          ...(subject ? { subject } : {}),
+          ...(summary ? { summary } : {}),
+          ...(rationale ? { rationale } : {}),
+          ...(trace ? { trace } : {}),
+          ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
+          ...(runId ? { runId } : {}),
+          ...(amount !== undefined
+            ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
+            : {}),
+        },
+        () => fn(input),
+        {
+          ...(wrapOpts.waitForApprovalMs !== undefined
+            ? { waitForApprovalMs: wrapOpts.waitForApprovalMs }
+            : {}),
+          ...(idemKey ? { idempotencyKey: idemKey } : {}),
+          ...(wrapOpts.providerRefOf
+            ? { providerRefOf: (r) => wrapOpts.providerRefOf?.(r as TOutput) }
+            : {}),
+          ...(wrapOpts.onPendingApproval ? { onPendingApproval: wrapOpts.onPendingApproval } : {}),
+        },
+      );
+    };
+  }
+
   return {
     preview,
     propose,
+    record,
+    outcome,
+    listFeedback,
+    getGuidanceMarkdown,
     getAction,
     verifyWarrant,
     complete,
     listReceipts,
     exportAllReceipts,
     govern,
+    wrap,
   };
 }
 

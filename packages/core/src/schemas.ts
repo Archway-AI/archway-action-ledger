@@ -15,9 +15,26 @@ export const ACTION_STATUSES = [
   "outcome_unknown",
   "reconciled",
   "expired",
+  "recorded",
 ] as const;
 export type ActionStatus = (typeof ACTION_STATUSES)[number];
 export const ActionStatusSchema = z.enum(ACTION_STATUSES);
+
+export const ATTESTATION_MODES = ["warrant_governed", "policy_auto", "agent_reported"] as const;
+export type AttestationMode = (typeof ATTESTATION_MODES)[number];
+export const AttestationModeSchema = z.enum(ATTESTATION_MODES);
+
+export const OUTCOME_STATUSES = [
+  "succeeded",
+  "failed",
+  "unknown",
+  "positive",
+  "neutral",
+  "negative",
+  "reverted",
+] as const;
+export type OutcomeStatus = (typeof OUTCOME_STATUSES)[number];
+export const OutcomeStatusSchema = z.enum(OUTCOME_STATUSES);
 
 export const DECLINE_REASON_CODES = [
   "missing_business_rule",
@@ -28,6 +45,19 @@ export const DECLINE_REASON_CODES = [
 ] as const;
 export type DeclineReasonCode = (typeof DECLINE_REASON_CODES)[number];
 export const DeclineReasonCodeSchema = z.enum(DECLINE_REASON_CODES);
+
+export const FEEDBACK_SIGNALS = ["reinforce", "direct", "correct"] as const;
+export type FeedbackSignal = (typeof FEEDBACK_SIGNALS)[number];
+export const FeedbackSignalSchema = z.enum(FEEDBACK_SIGNALS);
+
+export const FEEDBACK_REASON_CODES = [
+  ...DECLINE_REASON_CODES,
+  "great_judgment",
+  "outcome_confirmed",
+  "policy_violation",
+] as const;
+export type FeedbackReasonCode = (typeof FEEDBACK_REASON_CODES)[number];
+export const FeedbackReasonCodeSchema = z.enum(FEEDBACK_REASON_CODES);
 
 export const AUTONOMY_RUNGS = [
   "shadow",
@@ -44,6 +74,30 @@ export const KillSwitchScopeSchema = z.enum(KILL_SWITCH_SCOPES);
 
 export const ACTION_NAME_RE = /^[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*)+$/;
 export const CURRENCY_RE = /^[A-Z]{3}$/;
+
+export const TraceRefSchema = z.object({
+  provider: z.string().min(1).max(64).optional(),
+  traceId: z.string().min(1).max(256).optional(),
+  spanId: z.string().min(1).max(256).optional(),
+  url: z
+    .string()
+    .url()
+    .max(1024)
+    .refine((u) => /^https?:\/\//i.test(u), "trace url must use http or https")
+    .optional(),
+});
+export type TraceRef = z.infer<typeof TraceRefSchema>;
+
+export const ActionOutcomeSchema = z.object({
+  status: OutcomeStatusSchema,
+  summary: z.string().max(500).optional(),
+  providerRef: z.string().max(256).optional(),
+  errorCode: z.string().max(128).optional(),
+  metrics: z
+    .record(z.string(), z.union([z.string().max(128), z.number().finite(), z.boolean()]))
+    .optional(),
+});
+export type ActionOutcome = z.infer<typeof ActionOutcomeSchema>;
 
 export const ProposeActionInputSchema = z
   .object({
@@ -66,9 +120,13 @@ export const ProposeActionInputSchema = z
     currency: z.string().regex(CURRENCY_RE).optional(),
     /** Short human-readable summary shown on Slack and Cockpit Decision Cards. */
     summary: z.string().min(1).max(280).optional(),
+    /** Concise explanation of why the agent proposed this action (shown on Decision Card & Review). */
+    rationale: z.string().min(1).max(2000).optional(),
     /** Optional delegation/run context carried into receipts for cross-system tracing. */
     agentName: z.string().min(1).max(120).optional(),
     runId: z.string().min(1).max(128).optional(),
+    /** Optional pointer to an external execution trace (Eve, OTel, Langfuse, CLI transcript). */
+    trace: TraceRefSchema.optional(),
     /** Approval / warrant TTL in seconds (default 900s = 15m, max 7d). */
     expiresInSeconds: z.number().int().min(30).max(604_800).optional(),
   })
@@ -78,6 +136,47 @@ export const ProposeActionInputSchema = z
   );
 
 export type ProposeActionInput = z.infer<typeof ProposeActionInputSchema>;
+
+export const RecordActionInputSchema = z
+  .object({
+    /** Dot-namespaced action identifier, e.g. `claude.bash.exec` or `gorgias.reply.send`. */
+    action: z
+      .string()
+      .regex(ACTION_NAME_RE, "action must be dot-namespaced lowercase, e.g. cx.note.add"),
+    /** Domain target identifier, e.g. `ticket:48291` or `repo:app`. */
+    target: z.string().min(1).max(256),
+    /** Arbitrary JSON action payload (hashed canonically into `payloadSha256`). */
+    input: z.record(z.string(), z.unknown()),
+    /** Optional customer/subject identifier; hashed into PII-free `subjectRef` in receipts. */
+    subject: z.string().min(1).max(256).optional(),
+    risk: RiskTierSchema.default("standard"),
+    amountCents: z.number().int().nonnegative().max(100_000_000_00).optional(),
+    currency: z.string().regex(CURRENCY_RE).optional(),
+    summary: z.string().min(1).max(280).optional(),
+    rationale: z.string().min(1).max(2000).optional(),
+    agentName: z.string().min(1).max(120).optional(),
+    runId: z.string().min(1).max(128).optional(),
+    trace: TraceRefSchema.optional(),
+    outcome: ActionOutcomeSchema.optional(),
+  })
+  .refine(
+    (v) => (v.amountCents === undefined) === (v.currency === undefined),
+    "amountCents and currency must be provided together",
+  );
+export type RecordActionInput = z.infer<typeof RecordActionInputSchema>;
+
+export const UpdateOutcomeInputSchema = ActionOutcomeSchema.extend({
+  trace: TraceRefSchema.optional(),
+});
+export type UpdateOutcomeInput = z.infer<typeof UpdateOutcomeInputSchema>;
+
+export const RecordFeedbackInputSchema = z.object({
+  signal: FeedbackSignalSchema,
+  /** Strictly optional — low-friction 1-click feedback must never force a form. */
+  reasonCode: FeedbackReasonCodeSchema.optional(),
+  note: z.string().min(1).max(1000).optional(),
+});
+export type RecordFeedbackInput = z.infer<typeof RecordFeedbackInputSchema>;
 
 export const DecideActionInputSchema = z.object({
   verdict: z.enum(["approve", "decline"]),
@@ -213,4 +312,123 @@ export function evaluateAutonomyTransition(
   }
 
   return { nextRung: input.currentRung, requiresHumanSignoff: false, reason: "stay" };
+}
+
+export interface FeedbackEntry {
+  readonly id: string;
+  readonly actionId: string;
+  readonly action: string;
+  readonly target: string;
+  readonly agentId: string;
+  readonly agentName: string | null;
+  readonly runId: string | null;
+  readonly attestation: AttestationMode;
+  readonly rationale: string | null;
+  readonly trace: TraceRef | null;
+  readonly outcome: ActionOutcome | null;
+  readonly signal: FeedbackSignal;
+  readonly reasonCode: FeedbackReasonCode | null;
+  readonly note: string | null;
+  readonly channel: "cockpit" | "slack";
+  readonly source: "feedback" | "decline";
+  readonly createdAt: string;
+}
+
+function oneLine(raw: string, maxLen = 240): string {
+  return raw.replaceAll(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+/**
+ * Formats recent human feedback into concise passive Markdown context for agent `SessionStart`
+ * hooks or MCP reads. Keep `items` short (K = 1..5) to preserve signal over noise.
+ */
+export function formatFeedbackAsMarkdown(
+  items: readonly Pick<
+    FeedbackEntry,
+    "action" | "signal" | "reasonCode" | "note" | "rationale" | "createdAt"
+  >[],
+  opts: { readonly heading?: string } = {},
+): string {
+  const heading = opts.heading ?? "Recent human direction & feedback (Action Ledger)";
+  if (items.length === 0) {
+    return `# ${heading}\n\nNo recent human feedback recorded yet.\n`;
+  }
+  const sections: readonly { readonly signal: FeedbackSignal; readonly title: string }[] = [
+    { signal: "correct", title: "Corrections (avoid repeating)" },
+    { signal: "direct", title: "Directions (adjustments)" },
+    { signal: "reinforce", title: "Reinforced (keep doing)" },
+  ];
+  const lines: string[] = [`# ${heading}`, ""];
+  for (const sec of sections) {
+    const group = items.filter((item) => item.signal === sec.signal);
+    if (group.length === 0) continue;
+    lines.push(`## ${sec.title}`);
+    for (const item of group) {
+      const tag = item.reasonCode ? ` [${item.reasonCode}]` : "";
+      const detail = item.note
+        ? oneLine(item.note)
+        : item.rationale
+          ? `Context: ${oneLine(item.rationale, 160)}`
+          : "Human feedback recorded";
+      lines.push(`- \`${item.action}\`${tag}: ${detail}`);
+    }
+    lines.push("");
+  }
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+export interface AgentAutonomyStatsInput {
+  readonly agentId: string;
+  readonly agentName: string | null;
+  readonly action: string;
+  readonly currentRung: AutonomyRung;
+  readonly totalActions: number;
+  readonly cleanApprovals: number;
+  readonly reinforcements: number;
+  readonly directions: number;
+  /** Corrections & declines excluding `timing_only`. */
+  readonly penalizedCorrections: number;
+  readonly rollbacks: number;
+  readonly minCleanForGraduation?: number;
+}
+
+export interface AgentAutonomySummary {
+  readonly agentId: string;
+  readonly agentName: string | null;
+  readonly action: string;
+  readonly totalActions: number;
+  readonly reviewedCount: number;
+  readonly cleanRatePct: number | null;
+  readonly currentRung: AutonomyRung;
+  readonly verdict: AutonomyTransitionVerdict;
+}
+
+/**
+ * Per-(agent, action) autonomy rollup (never per human reviewer). Tracks action volume alongside
+ * clean-signal rate so coverage stays visible and optimizing acceptance never hides low proposal rate.
+ */
+export function summarizeAgentAutonomy(input: AgentAutonomyStatsInput): AgentAutonomySummary {
+  const cleanSignals = input.cleanApprovals + input.reinforcements;
+  const reviewedCount = cleanSignals + input.directions + input.penalizedCorrections;
+  const cleanRatePct = reviewedCount > 0 ? Math.round((cleanSignals / reviewedCount) * 100) : null;
+  const verdict = evaluateAutonomyTransition({
+    currentRung: input.currentRung,
+    cleanApprovals: cleanSignals,
+    edits: input.directions,
+    penalizedDeclines: input.penalizedCorrections,
+    rollbacks: input.rollbacks,
+    ...(input.minCleanForGraduation !== undefined
+      ? { minCleanForGraduation: input.minCleanForGraduation }
+      : {}),
+  });
+  return {
+    agentId: input.agentId,
+    agentName: input.agentName,
+    action: input.action,
+    totalActions: input.totalActions,
+    reviewedCount,
+    cleanRatePct,
+    currentRung: input.currentRung,
+    verdict,
+  };
 }

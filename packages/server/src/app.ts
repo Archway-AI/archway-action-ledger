@@ -1,14 +1,23 @@
 import {
   ARCHWAY_API_VERSION,
   ARCHWAY_VERSION_HEADER,
+  ATTESTATION_MODES,
   CanonicalizationError,
   CompleteActionInputSchema,
   DecideActionInputSchema,
+  FEEDBACK_SIGNALS,
   KillSwitchInputSchema,
   PolicyRulesArraySchema,
   ProposeActionInputSchema,
   ReconcileActionInputSchema,
+  RecordActionInputSchema,
+  RecordFeedbackInputSchema,
+  UpdateOutcomeInputSchema,
+  formatFeedbackAsMarkdown,
   type ActionStatus,
+  type AttestationMode,
+  type FeedbackEntry,
+  type FeedbackSignal,
   type RefusalEnvelope,
 } from "@archwayai/action-ledger-core";
 import { Hono, type Context } from "hono";
@@ -144,6 +153,54 @@ async function parseJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   return parsed.data;
 }
 
+function formatFeedbackResponse(
+  c: Context,
+  items: readonly FeedbackEntry[],
+  formatRaw: string | undefined,
+) {
+  const format = (formatRaw ?? "json").toLowerCase();
+  if (format === "markdown" || format === "md") {
+    return c.text(formatFeedbackAsMarkdown(items), 200, {
+      "content-type": "text/markdown; charset=utf-8",
+    });
+  }
+  if (format === "jsonl" || format === "ndjson") {
+    const body = items.map((item) => JSON.stringify(item)).join("\n");
+    return c.text(body ? `${body}\n` : "", 200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+    });
+  }
+  return c.json({ feedback: items });
+}
+
+function parseFeedbackFilters(c: Context) {
+  const action = c.req.query("action")?.trim() || undefined;
+  const agentId = c.req.query("agentId")?.trim() || undefined;
+  const rawSignal = c.req.query("signal")?.trim() || undefined;
+  let signal: FeedbackSignal | undefined;
+  if (rawSignal) {
+    if (!(FEEDBACK_SIGNALS as readonly string[]).includes(rawSignal)) {
+      throw new ServiceError(400, {
+        code: "validation_error",
+        message: `Query parameter 'signal' must be one of: ${FEEDBACK_SIGNALS.join(", ")}.`,
+        retryable: false,
+        next_action: "Pass a valid feedback signal filter.",
+      });
+    }
+    signal = rawSignal as FeedbackSignal;
+  }
+  const format = c.req.query("format")?.trim() || undefined;
+  const defaultLimit = format === "markdown" || format === "md" ? 5 : 50;
+  const limit = parseNonNegIntQuery(c.req.query("limit"), "limit") ?? defaultLimit;
+  return {
+    ...(action ? { action } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(signal ? { signal } : {}),
+    limit,
+    format,
+  };
+}
+
 export function createApp(opts: AppOptions) {
   const app = new Hono();
   const normalizedCockpitOrigin = new URL(opts.cockpitOrigin).origin;
@@ -272,11 +329,27 @@ export function createApp(opts: AppOptions) {
       info: { title: "Archway Action Ledger API", version: ARCHWAY_API_VERSION },
       paths: {
         "/v1/actions": { post: { summary: "Propose a governed action (machine)" } },
+        "/v1/actions/record": {
+          post: {
+            summary: "Record a pre-approved/observed action or decision with outcome (machine)",
+          },
+        },
         "/v1/actions/{id}": {
           get: { summary: "Inspect action status, warrant, and receipts (machine)" },
         },
         "/v1/actions/{id}/complete": {
           post: { summary: "Consume single-use warrant & seal outcome receipt (machine)" },
+        },
+        "/v1/actions/{id}/outcome": {
+          post: {
+            summary: "Attach or update delayed real-world outcome & trace pointer (machine)",
+          },
+        },
+        "/v1/feedback": {
+          get: {
+            summary:
+              "Fetch human reinforcement/direction feedback as JSON, Markdown, or JSONL (machine)",
+          },
         },
         "/v1/warrants/verify": {
           post: { summary: "Pre-flight verify warrant & kill-switch state (machine/proxy)" },
@@ -286,6 +359,12 @@ export function createApp(opts: AppOptions) {
         },
         "/v1/orgs/{orgId}/actions/{id}/decide": {
           post: { summary: "Human-only approve/decline (Cockpit)" },
+        },
+        "/v1/orgs/{orgId}/actions/{id}/feedback": {
+          post: { summary: "Human-only reinforce/direct/correct feedback on any action (Cockpit)" },
+        },
+        "/v1/orgs/{orgId}/feedback": {
+          get: { summary: "Human-only list/export reinforcement feedback (JSON, Markdown, JSONL)" },
         },
         "/v1/orgs/{orgId}/actions/{id}/reconcile": {
           post: { summary: "Human-only reconcile outcome_unknown (Cockpit)" },
@@ -318,6 +397,18 @@ export function createApp(opts: AppOptions) {
     return c.json(out, status);
   });
 
+  app.post("/v1/actions/record", async (c) => {
+    const agent = await requireAgent(c, "actions:write");
+    const body = await parseJson(c, RecordActionInputSchema);
+    const idempotencyKey = c.req.header("idempotency-key")?.trim() || undefined;
+    const out = await opts.service.recordAction(
+      agent,
+      body,
+      idempotencyKey ? { idempotencyKey } : {},
+    );
+    return c.json(out, out.replayed ? 200 : 201);
+  });
+
   app.get("/v1/actions/:id", async (c) => {
     const agent = await requireAgent(c, "actions:read");
     const out = await opts.service.getActionForAgent(agent, c.req.param("id"));
@@ -329,6 +420,20 @@ export function createApp(opts: AppOptions) {
     const body = await parseJson(c, CompleteActionInputSchema);
     const out = await opts.service.completeAction(agent, c.req.param("id"), body);
     return c.json(out);
+  });
+
+  app.post("/v1/actions/:id/outcome", async (c) => {
+    const agent = await requireAgent(c, "actions:write");
+    const body = await parseJson(c, UpdateOutcomeInputSchema);
+    const out = await opts.service.updateActionOutcome(agent, c.req.param("id"), body);
+    return c.json(out);
+  });
+
+  app.get("/v1/feedback", async (c) => {
+    const agent = await requireAgent(c, "actions:read");
+    const filters = parseFeedbackFilters(c);
+    const items = await opts.service.listFeedback(agent.orgId, filters);
+    return formatFeedbackResponse(c, items, filters.format);
   });
 
   app.post("/v1/warrants/verify", async (c) => {
@@ -362,9 +467,26 @@ export function createApp(opts: AppOptions) {
   app.get("/v1/orgs/:orgId/actions", async (c) => {
     const human = await requireHuman(c);
     const statusParam = c.req.query("status") as ActionStatus | undefined;
+    const rawAttestation = c.req.query("attestation")?.trim() || undefined;
+    let attestation: AttestationMode | undefined;
+    if (rawAttestation) {
+      if (!(ATTESTATION_MODES as readonly string[]).includes(rawAttestation)) {
+        throw new ServiceError(400, {
+          code: "validation_error",
+          message: `Query parameter 'attestation' must be one of: ${ATTESTATION_MODES.join(", ")}.`,
+          retryable: false,
+          next_action: "Pass a valid attestation filter.",
+        });
+      }
+      attestation = rawAttestation as AttestationMode;
+    }
+    const pvRaw = c.req.query("policyViolation");
+    const policyViolation = pvRaw === "true" ? true : pvRaw === "false" ? false : undefined;
     const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
     const actions = await opts.service.listActionsForHuman(human, c.req.param("orgId"), {
       ...(statusParam ? { status: statusParam } : {}),
+      ...(attestation ? { attestation } : {}),
+      ...(policyViolation !== undefined ? { policyViolation } : {}),
       ...(limit !== undefined ? { limit } : {}),
     });
     return c.json({ actions });
@@ -391,6 +513,28 @@ export function createApp(opts: AppOptions) {
       { channel: "cockpit" },
     );
     return c.json(out);
+  });
+
+  app.post("/v1/orgs/:orgId/actions/:id/feedback", async (c) => {
+    const human = await requireHuman(c);
+    const body = await parseJson(c, RecordFeedbackInputSchema);
+    const out = await opts.service.recordFeedback(
+      human,
+      c.req.param("orgId"),
+      c.req.param("id"),
+      body,
+      { channel: "cockpit" },
+    );
+    return c.json(out, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/feedback", async (c) => {
+    const human = await requireHuman(c);
+    const orgId = c.req.param("orgId");
+    await opts.service.assertHumanMember(human, orgId);
+    const filters = parseFeedbackFilters(c);
+    const items = await opts.service.listFeedback(orgId, filters);
+    return formatFeedbackResponse(c, items, filters.format);
   });
 
   app.post("/v1/orgs/:orgId/actions/:id/reconcile", async (c) => {
