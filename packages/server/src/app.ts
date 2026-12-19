@@ -448,13 +448,15 @@ export function createApp(opts: AppOptions) {
     const actionId = c.req.query("actionId") || undefined;
     const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
     const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
-    const receipts = await opts.service.listReceipts(agent.orgId, {
+    const verifyParam = c.req.query("verify");
+    const verify = verifyParam === "true" || verifyParam === "1";
+    const out = await opts.service.listReceiptsWithSummary(agent.orgId, {
       ...(actionId ? { actionId } : {}),
       ...(afterSeq !== undefined ? { afterSeq } : {}),
       ...(limit !== undefined ? { limit } : {}),
+      ...(verify ? { verify: true } : {}),
     });
-    const verification = await opts.service.verifyOrgReceipts(agent.orgId);
-    return c.json({ receipts, verification });
+    return c.json(out);
   });
 
   // === HUMAN COCKPIT & CONTROL ENDPOINTS ===
@@ -556,13 +558,15 @@ export function createApp(opts: AppOptions) {
     const actionId = c.req.query("actionId") || undefined;
     const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
     const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
-    const receipts = await opts.service.listReceipts(orgId, {
+    const verifyParam = c.req.query("verify");
+    const verify = verifyParam === "true" || verifyParam === "1";
+    const out = await opts.service.listReceiptsWithSummary(orgId, {
       ...(actionId ? { actionId } : {}),
       ...(afterSeq !== undefined ? { afterSeq } : {}),
       ...(limit !== undefined ? { limit } : {}),
+      ...(verify ? { verify: true } : {}),
     });
-    const verification = await opts.service.verifyOrgReceipts(orgId);
-    return c.json({ receipts, verification });
+    return c.json(out);
   });
 
   app.get("/v1/orgs/:orgId/controls", async (c) => {

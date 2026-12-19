@@ -275,10 +275,11 @@ export const cockpitApi = {
       `/v1/orgs/${encodeURIComponent(orgId)}/actions/${encodeURIComponent(actionId)}/reconcile`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
-  listReceipts: (orgId: string, opts?: { afterSeq?: number; limit?: number }) => {
+  listReceipts: (orgId: string, opts?: { afterSeq?: number; limit?: number; verify?: boolean }) => {
     const params = new URLSearchParams();
     if (opts?.afterSeq !== undefined) params.set("afterSeq", String(opts.afterSeq));
     if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.verify) params.set("verify", "true");
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<{
       receipts: CockpitReceipt[];

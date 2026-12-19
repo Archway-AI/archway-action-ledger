@@ -49,8 +49,20 @@ export const DIGEST_DOMAINS = Object.freeze({
 export type DigestDomain = (typeof DIGEST_DOMAINS)[keyof typeof DIGEST_DOMAINS];
 export const DIGEST_RE = /^[0-9a-f]{64}$/;
 
-const pointer = (path: string, key: string | number) =>
-  `${path}/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
+const NUL_BYTE = Buffer.from([0x00]);
+
+function formatPath(segments: readonly (string | number)[], extra?: string | number): string {
+  let out = "";
+  for (let i = 0; i < segments.length; i++) {
+    const seg = String(segments[i]);
+    out += `/${seg.includes("~") || seg.includes("/") ? seg.replaceAll("~", "~0").replaceAll("/", "~1") : seg}`;
+  }
+  if (extra !== undefined) {
+    const seg = String(extra);
+    out += `/${seg.includes("~") || seg.includes("/") ? seg.replaceAll("~", "~0").replaceAll("/", "~1") : seg}`;
+  }
+  return out;
+}
 
 export function loneSurrogateIndex(s: string): number {
   for (let i = 0; i < s.length; i++) {
@@ -75,86 +87,156 @@ interface Budget {
   bytes: number;
 }
 
-const utf8 = new TextEncoder();
-
-function spend(budget: Budget, path: string, bytes: number): void {
+function spend(
+  budget: Budget,
+  pathStack: readonly (string | number)[],
+  bytes: number,
+  extra?: string | number,
+): void {
   budget.bytes += bytes;
   if (budget.bytes > CANONICAL_MAX_BYTES) {
-    throw new CanonicalizationError("too_large", path, `exceeds ${CANONICAL_MAX_BYTES} bytes`);
+    throw new CanonicalizationError(
+      "too_large",
+      formatPath(pathStack, extra),
+      `exceeds ${CANONICAL_MAX_BYTES} bytes`,
+    );
   }
 }
 
-function checkRemainingValues(budget: Budget, path: string, children: number): void {
+function checkRemainingValues(
+  budget: Budget,
+  pathStack: readonly (string | number)[],
+  children: number,
+): void {
   if (children > CANONICAL_MAX_VALUES - budget.values) {
-    throw new CanonicalizationError("too_large", path, `exceeds ${CANONICAL_MAX_VALUES} values`);
+    throw new CanonicalizationError(
+      "too_large",
+      formatPath(pathStack),
+      `exceeds ${CANONICAL_MAX_VALUES} values`,
+    );
   }
 }
 
-function token(budget: Budget, path: string, text: string): string {
-  spend(budget, path, utf8.encode(text).byteLength);
-  return text;
+export function isSimpleAscii(s: string): boolean {
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e || c === 0x22 || c === 0x5c) return false;
+  }
+  return true;
 }
 
-function serializeString(s: string, path: string): string {
-  const bad = loneSurrogateIndex(s);
-  if (bad !== -1) {
+export function isWellFormedString(s: string): boolean {
+  return (s as unknown as { isWellFormed(): boolean }).isWellFormed();
+}
+
+function serializeString(
+  s: string,
+  budget: Budget,
+  pathStack: readonly (string | number)[],
+  extra?: string | number,
+): string {
+  if (isSimpleAscii(s)) {
+    spend(budget, pathStack, s.length + 2, extra);
+    return `"${s}"`;
+  }
+  if (!isWellFormedString(s)) {
+    const bad = loneSurrogateIndex(s);
     throw new CanonicalizationError(
       "lone_surrogate",
-      path,
+      formatPath(pathStack, extra),
       `unpaired surrogate U+${s.charCodeAt(bad).toString(16).toUpperCase()} at index ${bad}`,
     );
   }
-  return JSON.stringify(s);
+  const encoded = JSON.stringify(s);
+  spend(budget, pathStack, Buffer.byteLength(encoded, "utf8"), extra);
+  return encoded;
 }
 
-function serializeNumber(n: number, path: string): string {
-  if (!Number.isFinite(n)) throw new CanonicalizationError("non_finite_number", path, String(n));
-  if (Object.is(n, -0)) throw new CanonicalizationError("negative_zero", path, "-0");
-  if (Math.abs(n) > Number.MAX_SAFE_INTEGER) {
-    throw new CanonicalizationError("unsafe_number", path, `${n} outside safe integer range`);
+function serializeNumber(
+  n: number,
+  budget: Budget,
+  pathStack: readonly (string | number)[],
+): string {
+  if (!Number.isFinite(n)) {
+    throw new CanonicalizationError("non_finite_number", formatPath(pathStack), String(n));
   }
-  return String(n);
+  if (Object.is(n, -0)) {
+    throw new CanonicalizationError("negative_zero", formatPath(pathStack), "-0");
+  }
+  if (Math.abs(n) > Number.MAX_SAFE_INTEGER) {
+    throw new CanonicalizationError(
+      "unsafe_number",
+      formatPath(pathStack),
+      `${n} outside safe integer range`,
+    );
+  }
+  const text = String(n);
+  spend(budget, pathStack, text.length);
+  return text;
 }
 
-function checkArrayShape(a: unknown[], path: string): void {
+function checkArrayShape(a: unknown[], pathStack: readonly (string | number)[]): void {
   if (Object.getPrototypeOf(a) !== Array.prototype) {
-    throw new CanonicalizationError("non_plain_object", path, "array subclass");
+    throw new CanonicalizationError("non_plain_object", formatPath(pathStack), "array subclass");
   }
   if (Object.getOwnPropertySymbols(a).length > 0) {
-    throw new CanonicalizationError("non_plain_object", path, "array symbol keys");
+    throw new CanonicalizationError("non_plain_object", formatPath(pathStack), "array symbol keys");
   }
+  const len = a.length;
   const names = Object.getOwnPropertyNames(a);
-  if (names.length !== a.length + 1) {
-    for (let i = 0; i < a.length; i++) {
+  if (names.length !== len + 1) {
+    for (let i = 0; i < len; i++) {
       if (!Object.hasOwn(a, i)) {
-        throw new CanonicalizationError("undefined", pointer(path, i), "array hole");
+        throw new CanonicalizationError("undefined", formatPath(pathStack, i), "array hole");
       }
     }
-    throw new CanonicalizationError("non_plain_object", path, "extra array properties");
+    throw new CanonicalizationError(
+      "non_plain_object",
+      formatPath(pathStack),
+      "extra array properties",
+    );
   }
-  for (let i = 0; i < a.length; i++) {
+  for (let i = 0; i < len; i++) {
     const d = Object.getOwnPropertyDescriptor(a, i);
-    if (!d) throw new CanonicalizationError("undefined", pointer(path, i), "hole");
+    if (!d) throw new CanonicalizationError("undefined", formatPath(pathStack, i), "hole");
     if (d.get !== undefined || d.set !== undefined) {
-      throw new CanonicalizationError("non_plain_object", pointer(path, i), "accessor element");
+      throw new CanonicalizationError(
+        "non_plain_object",
+        formatPath(pathStack, i),
+        "accessor element",
+      );
     }
   }
 }
 
-function plainObjectKeys(o: object, path: string, budget: Budget): string[] {
+function plainObjectKeys(
+  o: object,
+  pathStack: readonly (string | number)[],
+  budget: Budget,
+): string[] {
   const proto: unknown = Object.getPrototypeOf(o);
   if (proto !== Object.prototype && proto !== null) {
-    throw new CanonicalizationError("non_plain_object", path, "not a plain object");
+    throw new CanonicalizationError(
+      "non_plain_object",
+      formatPath(pathStack),
+      "not a plain object",
+    );
   }
   if (Object.getOwnPropertySymbols(o).length > 0) {
-    throw new CanonicalizationError("non_plain_object", path, "symbol keys");
+    throw new CanonicalizationError("non_plain_object", formatPath(pathStack), "symbol keys");
   }
   const names = Object.getOwnPropertyNames(o);
-  checkRemainingValues(budget, path, names.length);
-  for (const k of names) {
+  checkRemainingValues(budget, pathStack, names.length);
+  for (let i = 0; i < names.length; i++) {
+    const k = names[i]!;
     const d = Object.getOwnPropertyDescriptor(o, k);
     if (!d || !d.enumerable || d.get !== undefined || d.set !== undefined) {
-      throw new CanonicalizationError("non_plain_object", pointer(path, k), "accessor/non-enum");
+      throw new CanonicalizationError(
+        "non_plain_object",
+        formatPath(pathStack, k),
+        "accessor/non-enum",
+      );
     }
   }
   return names;
@@ -162,79 +244,106 @@ function plainObjectKeys(o: object, path: string, budget: Budget): string[] {
 
 function serialize(
   value: unknown,
-  path: string,
+  pathStack: (string | number)[],
   depth: number,
   ancestors: object[],
   budget: Budget,
 ): string {
   budget.values += 1;
   if (budget.values > CANONICAL_MAX_VALUES) {
-    throw new CanonicalizationError("too_large", path, `exceeds ${CANONICAL_MAX_VALUES} values`);
+    throw new CanonicalizationError(
+      "too_large",
+      formatPath(pathStack),
+      `exceeds ${CANONICAL_MAX_VALUES} values`,
+    );
   }
   switch (typeof value) {
     case "string":
-      return token(budget, path, serializeString(value, path));
+      return serializeString(value, budget, pathStack);
     case "number":
-      return token(budget, path, serializeNumber(value, path));
+      return serializeNumber(value, budget, pathStack);
     case "boolean":
-      return token(budget, path, value ? "true" : "false");
+      spend(budget, pathStack, value ? 4 : 5);
+      return value ? "true" : "false";
     case "undefined":
-      throw new CanonicalizationError("undefined", path, "undefined is not JSON");
+      throw new CanonicalizationError("undefined", formatPath(pathStack), "undefined is not JSON");
     case "function":
-      throw new CanonicalizationError("function", path, "function is not JSON");
+      throw new CanonicalizationError("function", formatPath(pathStack), "function is not JSON");
     case "symbol":
-      throw new CanonicalizationError("symbol", path, "symbol is not JSON");
+      throw new CanonicalizationError("symbol", formatPath(pathStack), "symbol is not JSON");
     case "bigint":
-      throw new CanonicalizationError("bigint", path, "bigint is not JSON");
+      throw new CanonicalizationError("bigint", formatPath(pathStack), "bigint is not JSON");
     case "object":
       break;
   }
-  if (value === null) return token(budget, path, "null");
+  if (value === null) {
+    spend(budget, pathStack, 4);
+    return "null";
+  }
   const obj = value as object;
-  if (ancestors.includes(obj)) throw new CanonicalizationError("cycle", path, "cyclic reference");
+  if (ancestors.includes(obj)) {
+    throw new CanonicalizationError("cycle", formatPath(pathStack), "cyclic reference");
+  }
   const nextDepth = depth + 1;
   if (nextDepth > CANONICAL_MAX_DEPTH) {
-    throw new CanonicalizationError("max_depth", path, `depth > ${CANONICAL_MAX_DEPTH}`);
+    throw new CanonicalizationError(
+      "max_depth",
+      formatPath(pathStack),
+      `depth > ${CANONICAL_MAX_DEPTH}`,
+    );
   }
   ancestors.push(obj);
   try {
     if (Array.isArray(obj)) {
-      checkRemainingValues(budget, path, obj.length);
-      checkArrayShape(obj, path);
-      spend(budget, path, 2 + Math.max(0, obj.length - 1));
-      const parts: string[] = [];
-      for (let i = 0; i < obj.length; i++) {
-        parts.push(serialize(obj[i], pointer(path, i), nextDepth, ancestors, budget));
+      const len = obj.length;
+      checkRemainingValues(budget, pathStack, len);
+      checkArrayShape(obj, pathStack);
+      spend(budget, pathStack, 2 + (len > 1 ? len - 1 : 0));
+      let out = "[";
+      for (let i = 0; i < len; i++) {
+        if (i > 0) out += ",";
+        pathStack.push(i);
+        try {
+          out += serialize(obj[i], pathStack, nextDepth, ancestors, budget);
+        } finally {
+          pathStack.pop();
+        }
       }
-      return `[${parts.join(",")}]`;
+      return `${out}]`;
     }
-    const keys = plainObjectKeys(obj, path, budget).toSorted(compareUtf16);
-    spend(budget, path, 2 + keys.length + Math.max(0, keys.length - 1));
-    const parts: string[] = [];
-    for (const k of keys) {
-      const p = pointer(path, k);
-      const key = token(budget, p, serializeString(k, p));
-      parts.push(
-        `${key}:${serialize((obj as Record<string, unknown>)[k], p, nextDepth, ancestors, budget)}`,
-      );
+    const keys = plainObjectKeys(obj, pathStack, budget);
+    if (keys.length > 1) keys.sort(compareUtf16);
+    spend(budget, pathStack, 2 + keys.length + (keys.length > 1 ? keys.length - 1 : 0));
+    const rec = obj as Record<string, unknown>;
+    let out = "{";
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      if (i > 0) out += ",";
+      const key = serializeString(k, budget, pathStack, k);
+      pathStack.push(k);
+      try {
+        out += `${key}:${serialize(rec[k], pathStack, nextDepth, ancestors, budget)}`;
+      } finally {
+        pathStack.pop();
+      }
     }
-    return `{${parts.join(",")}}`;
+    return `${out}}`;
   } finally {
     ancestors.pop();
   }
 }
 
 export function canonicalize(value: unknown): string {
-  return serialize(value, "", 0, [], { values: 0, bytes: 0 });
+  return serialize(value, [], 0, [], { values: 0, bytes: 0 });
 }
 
 /** Lowercase hex SHA-256 of `UTF-8(domain) || 0x00 || UTF-8(canonicalize(value))`. */
 export function canonicalDigest(domain: DigestDomain, value: unknown): string {
   const canonical = canonicalize(value);
   return createHash("sha256")
-    .update(Buffer.from(domain, "utf8"))
-    .update(Buffer.from([0x00]))
-    .update(Buffer.from(canonical, "utf8"))
+    .update(domain, "utf8")
+    .update(NUL_BYTE)
+    .update(canonical, "utf8")
     .digest("hex");
 }
 
@@ -261,9 +370,9 @@ export function hashSubjectRef(orgId: string, rawSubject: string, pepper: string
   }
   const canonical = canonicalize({ orgId, subject: rawSubject });
   const digest = createHmac("sha256", pepper)
-    .update(Buffer.from(DIGEST_DOMAINS.subjectRef, "utf8"))
-    .update(Buffer.from([0x00]))
-    .update(Buffer.from(canonical, "utf8"))
+    .update(DIGEST_DOMAINS.subjectRef, "utf8")
+    .update(NUL_BYTE)
+    .update(canonical, "utf8")
     .digest("hex");
   return `subj_${digest.slice(0, 32)}`;
 }

@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/action-ledger-core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Pure TypeScript core for Archway Action Ledger: RFC 8785 canonical digests, policy floors, signed single-use warrants, and offline-verifiable hash-chained receipts.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/Archway-AI/archway-action-ledger#readme",

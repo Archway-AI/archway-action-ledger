@@ -140,6 +140,12 @@ export interface GovernOptions {
   readonly providerRefOf?: (result: unknown) => string | undefined;
   /** Called immediately when an action enters `pending_approval` (great for posting status in chat). */
   readonly onPendingApproval?: (action: ActionSnapshot) => void | Promise<void>;
+  /**
+   * Optional latency optimization: skips the extra `POST /v1/warrants/verify` pre-flight
+   * round trip ONLY when `POST /v1/actions` just returned a fresh auto-approved warrant
+   * (`!replayed && status === "approved"`). Defaults to `false` (always verifies pre-flight).
+   */
+  readonly skipPreflightOnFreshAuto?: boolean;
 }
 
 export interface WarrantHandle {
@@ -337,7 +343,13 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
 
   async function listReceipts(
     arg?:
-      string | { readonly actionId?: string; readonly afterSeq?: number; readonly limit?: number },
+      | string
+      | {
+          readonly actionId?: string;
+          readonly afterSeq?: number;
+          readonly limit?: number;
+          readonly verify?: boolean;
+        },
   ): Promise<{
     receipts: ReceiptRecord[];
     verification: ChainVerificationResult;
@@ -347,6 +359,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     if (optsObj.actionId) params.set("actionId", optsObj.actionId);
     if (optsObj.afterSeq !== undefined) params.set("afterSeq", String(optsObj.afterSeq));
     if (optsObj.limit !== undefined) params.set("limit", String(optsObj.limit));
+    if (optsObj.verify) params.set("verify", "true");
     const qs = params.toString() ? `?${params.toString()}` : "";
     const { data } = await request<{
       receipts: ReceiptRecord[];
@@ -449,7 +462,13 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     }
 
     // Pre-flight check right before side effect (catches late kill switches)
-    await verifyWarrant(warrant);
+    const isFreshAuto =
+      !proposed.replayed &&
+      proposed.action.status === "approved" &&
+      action.id === proposed.action.id;
+    if (!(govOpts.skipPreflightOnFreshAuto && isFreshAuto)) {
+      await verifyWarrant(warrant);
+    }
 
     let result: T;
     try {

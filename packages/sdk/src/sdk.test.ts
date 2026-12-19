@@ -85,6 +85,16 @@ describe("@archwayai/action-ledger", () => {
       "POST /v1/warrants/verify",
       "POST /v1/actions/act_1/complete",
     ]);
+
+    // Opt-in skipPreflightOnFreshAuto skips redundant /v1/warrants/verify only on fresh auto approvals
+    calls.length = 0;
+    const fastOut = await ledger.govern(
+      { action: "gorgias.note.add", target: "ticket:42", risk: "standard", input: { body: "Hi" } },
+      sideEffect,
+      { skipPreflightOnFreshAuto: true },
+    );
+    expect(fastOut.status).toBe("succeeded");
+    expect(calls).toEqual(["POST /v1/actions", "POST /v1/actions/act_1/complete"]);
   });
 
   it("pauses cleanly in governedTool() for Vercel AI SDK / eve when human approval is needed", async () => {

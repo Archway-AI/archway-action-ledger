@@ -39,7 +39,7 @@ export default function LedgerPage() {
       const firstOrg = me.orgs[0]?.id ?? null;
       setOrgId(firstOrg);
       if (!firstOrg) return;
-      const res = await cockpitApi.listReceipts(firstOrg, { limit: 200 });
+      const res = await cockpitApi.listReceipts(firstOrg, { limit: 200, verify: true });
       setReceipts(res.receipts.toReversed());
       setTotalCount(res.verification.count);
       setChainOk(res.verification.ok);

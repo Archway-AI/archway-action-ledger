@@ -29,8 +29,8 @@ import {
   ServiceError,
   type ActionRow,
   type ActionView,
+  type EvalContext,
   type ReceiptRow,
-  type ActiveKillSwitchRow,
 } from "./service.ts";
 
 export interface HooksServiceDeps {
@@ -39,11 +39,15 @@ export interface HooksServiceDeps {
   readonly now: () => Date;
   readonly rowToAction: (r: ActionRow) => ActionView;
   readonly rowToReceipt: (r: ReceiptRow) => ReceiptRecord;
-  readonly loadActiveSwitchesTx: (
+  readonly loadEvalContextTx: (
     client: pg.PoolClient,
     orgId: string,
-  ) => Promise<ActiveKillSwitchRow[]>;
-  readonly loadActivePolicyTx: (client: pg.PoolClient, orgId: string) => Promise<PolicyDocument>;
+    opts: {
+      readonly includeDailySpend: boolean;
+      readonly includeSlackChannel?: boolean;
+      readonly nowTs: Date;
+    },
+  ) => Promise<EvalContext>;
   readonly appendReceiptTx: (
     client: pg.PoolClient,
     params: {
@@ -55,6 +59,7 @@ export interface HooksServiceDeps {
       payloadSha256: string | null;
       subjectRef: string | null;
       body: Record<string, unknown>;
+      lockAlreadyHeld?: boolean;
     },
   ) => Promise<ReceiptRecord>;
   readonly requireMember: (
@@ -213,23 +218,21 @@ export function createHooksService(deps: HooksServiceDeps) {
         }
       }
 
-      if (input.amountCents !== undefined && input.amountCents > 0) {
+      const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
+      if (hasPositiveAmount) {
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
           `al_receipts:${agent.orgId}`,
         ]);
       }
 
-      const policy = await deps.loadActivePolicyTx(client, agent.orgId);
-      const activeSwitches = await deps.loadActiveSwitchesTx(client, agent.orgId);
       const ts = deps.now();
-      const spendRes = await client.query<{ total: string }>(
-        `SELECT COALESCE(SUM(amount_cents), 0) AS total
-         FROM al_actions
-         WHERE org_id = $1
-           AND policy_reason = 'policy_auto_allowed'
-           AND amount_cents IS NOT NULL
-           AND created_at >= date_trunc('day', $2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
-        [agent.orgId, ts],
+      const { policy, activeSwitches, dailyAutoSpendCents } = await deps.loadEvalContextTx(
+        client,
+        agent.orgId,
+        {
+          includeDailySpend: hasPositiveAmount,
+          nowTs: ts,
+        },
       );
 
       const evaluation = evaluatePolicy({
@@ -237,7 +240,7 @@ export function createHooksService(deps: HooksServiceDeps) {
         risk: input.risk,
         agentId: agent.agentId,
         ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
-        dailyAutoSpendCents: Number(spendRes.rows[0]?.total ?? 0),
+        dailyAutoSpendCents,
         policy,
         activeSwitches,
       });
@@ -317,6 +320,7 @@ export function createHooksService(deps: HooksServiceDeps) {
         actorId: agent.agentId,
         payloadSha256,
         subjectRef,
+        ...(hasPositiveAmount ? { lockAlreadyHeld: true } : {}),
         body: {
           action: input.action,
           risk: evaluation.effectiveRisk,

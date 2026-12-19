@@ -1504,10 +1504,38 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       const allRecs = (await allRecsRes.json()) as {
         receipts: Parameters<typeof verifyReceiptChain>[0];
-        verification: { ok: boolean };
+        verification: { ok: boolean; count: number; headSeq: number; headHash: string };
       };
       expect(allRecs.verification.ok).toBe(true);
       expect(verifyReceiptChain(allRecs.receipts, { expectedOrgId: orgA.orgId }).ok).toBe(true);
+
+      // 7. v0.2.1 perf verification: O(1) head summary matches full ?verify=true scan and 0003 indexes exist
+      const verifiedRecsRes = await app.request(`/v1/receipts?limit=2&verify=true`, {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(verifiedRecsRes.status).toBe(200);
+      const verifiedRecs = (await verifiedRecsRes.json()) as {
+        receipts: Array<{ seq: number }>;
+        verification: { ok: boolean; count: number; headSeq: number; headHash: string };
+      };
+      expect(verifiedRecs.receipts).toHaveLength(2);
+      expect(verifiedRecs.verification).toEqual(allRecs.verification);
+
+      const idxRes = await pool.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE 'ix_al_%'`,
+      );
+      const idxNames = new Set(idxRes.rows.map((r) => r.indexname));
+      for (const expectedIdx of [
+        "ix_al_actions_pending_expiry",
+        "ix_al_warrants_org_open",
+        "ix_al_actions_daily_auto_spend",
+        "ix_al_actions_org_created",
+        "ix_al_decisions_org_created",
+        "ix_al_decisions_org_declines",
+        "ix_al_receipts_org_action_seq",
+      ]) {
+        expect(idxNames.has(expectedIdx)).toBe(true);
+      }
     });
   },
 );

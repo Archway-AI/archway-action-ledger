@@ -92,7 +92,8 @@ try {
     if (
       key === "server" &&
       (!tarEntries.has("package/src/db/migrations/0001_init.sql") ||
-        !tarEntries.has("package/src/db/migrations/0002_hooks_and_feedback.sql"))
+        !tarEntries.has("package/src/db/migrations/0002_hooks_and_feedback.sql") ||
+        !tarEntries.has("package/src/db/migrations/0003_perf_indexes.sql"))
     ) {
       throw new Error(`Server tarball ${tgz} missing SQL migrations`);
     }
