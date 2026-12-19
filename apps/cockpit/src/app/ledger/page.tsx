@@ -3,6 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, CardContent } from "@archwayai/ui/ui";
 import { cockpitApi, type CockpitReceipt } from "../../lib/api";
+import {
+  ORG_CHANGE_EVENT,
+  readStoredOrgId,
+  readUrlOrgParam,
+  resolveSelectedOrgId,
+  writeStoredOrgId,
+} from "../../lib/org-selection";
 
 function receiptHighlights(body: Record<string, unknown>): string[] {
   const parts: string[] = [];
@@ -36,10 +43,14 @@ export default function LedgerPage() {
     try {
       setError(null);
       const me = await cockpitApi.me();
-      const firstOrg = me.orgs[0]?.id ?? null;
-      setOrgId(firstOrg);
-      if (!firstOrg) return;
-      const res = await cockpitApi.listReceipts(firstOrg, { limit: 200, verify: true });
+      const activeOrg = resolveSelectedOrgId(me.orgs, {
+        queryOrg: readUrlOrgParam(),
+        storedOrg: readStoredOrgId(),
+      });
+      setOrgId(activeOrg);
+      writeStoredOrgId(activeOrg);
+      if (!activeOrg) return;
+      const res = await cockpitApi.listReceipts(activeOrg, { limit: 200, verify: true });
       setReceipts(res.receipts.toReversed());
       setTotalCount(res.verification.count);
       setChainOk(res.verification.ok);
@@ -51,6 +62,17 @@ export default function LedgerPage() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOrgChange = () => void load();
+    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
+    window.addEventListener("popstate", onOrgChange);
+    return () => {
+      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
+      window.removeEventListener("popstate", onOrgChange);
+    };
   }, [load]);
 
   async function downloadBundle() {

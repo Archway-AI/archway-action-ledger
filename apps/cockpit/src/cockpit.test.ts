@@ -355,4 +355,124 @@ describe("apps/cockpit invariants", () => {
       else delete process.env["ACTION_LEDGER_WARRANT_SECRET"];
     }
   });
+
+  it("resolves selected org strictly within member orgs and preserves org params across Cockpit links", async () => {
+    const { resolveSelectedOrgId, withOrgParam } = await import("./lib/org-selection");
+    const orgs = [
+      { id: "org_01alpha", slug: "archway-ops", name: "Archway Ops", role: "owner" },
+      { id: "org_01beta", slug: "fieldwork-goods", name: "Fieldwork Goods", role: "owner" },
+    ];
+
+    expect(resolveSelectedOrgId(orgs, { queryOrg: "org_01beta", storedOrg: "org_01alpha" })).toBe(
+      "org_01beta",
+    );
+    expect(resolveSelectedOrgId(orgs, { queryOrg: "fieldwork-goods", storedOrg: null })).toBe(
+      "org_01beta",
+    );
+    expect(
+      resolveSelectedOrgId(orgs, { queryOrg: "org_foreign_999", storedOrg: "org_01beta" }),
+    ).toBe("org_01beta");
+    expect(
+      resolveSelectedOrgId(orgs, { queryOrg: "org_foreign_999", storedOrg: "org_stale_999" }),
+    ).toBe("org_01alpha");
+    expect(
+      resolveSelectedOrgId([], { queryOrg: "org_01beta", storedOrg: "org_01alpha" }),
+    ).toBeNull();
+
+    expect(withOrgParam("/activity", "org_01beta")).toBe("/activity?org=org_01beta");
+    expect(withOrgParam("/requests?action=act_123", "org_01beta")).toBe(
+      "/requests?action=act_123&org=org_01beta",
+    );
+    expect(withOrgParam("/requests?org=org_old&action=act_123#details-1", "org_01beta")).toBe(
+      "/requests?org=org_01beta&action=act_123#details-1",
+    );
+    expect(withOrgParam("/ledger", null)).toBe("/ledger");
+    expect(withOrgParam("https://evil.example/phish", "org_01beta")).toBe(
+      "https://evil.example/phish",
+    );
+  });
+
+  it("wires shared org switcher into CockpitNav and all five Cockpit pages", () => {
+    const navSrc = readFileSync(join(cockpitRoot, "src/components/nav.tsx"), "utf8");
+    expect(navSrc).toContain('aria-label="Organization"');
+    expect(navSrc).toContain("resolveSelectedOrgId");
+    expect(navSrc).toContain("withOrgParam");
+
+    for (const page of [
+      "src/app/requests/page.tsx",
+      "src/app/activity/page.tsx",
+      "src/app/ledger/page.tsx",
+      "src/app/brief/page.tsx",
+      "src/app/controls/page.tsx",
+    ]) {
+      const src = readFileSync(join(cockpitRoot, page), "utf8");
+      expect(src, page).toContain("resolveSelectedOrgId");
+      expect(src, page).toContain("ORG_CHANGE_EVENT");
+      expect(src, page).not.toMatch(/me\.orgs\[0\]\?\.id/);
+    }
+  });
+
+  it("prevents unbroken monospace ID overflow on /requests and enriches focused action proof", () => {
+    const css = readFileSync(join(cockpitRoot, "src/app/globals.css"), "utf8");
+    expect(css).toContain(".aui-mono");
+    expect(css).toContain("overflow-wrap: anywhere");
+
+    const reqSrc = readFileSync(join(cockpitRoot, "src/app/requests/page.tsx"), "utf8");
+    expect(reqSrc).toContain('aria-label="Focused action"');
+    expect(reqSrc).toContain("focusedAction.payloadSha256");
+    expect(reqSrc).toContain("focusedAction.rationale");
+    expect(reqSrc).toContain("focusedAction.outcome");
+    expect(reqSrc).toContain("safeTraceUrl(focusedAction)");
+    expect(reqSrc).toMatch(
+      /border-ds-warning\/50[^"]*min-w-0[^"]*overflow-hidden|min-w-0[^"]*overflow-hidden[^"]*border-ds-warning\/50/,
+    );
+    expect(reqSrc).toContain("break-all");
+  });
+
+  it("validates Google OAuth configuration, redirect safety, auth errors, and sign-in button wiring", async () => {
+    const { humanizeAuthError, isGoogleOAuthConfigured, isSafeOAuthRedirectUrl } =
+      await import("./lib/auth-helpers");
+
+    expect(
+      isGoogleOAuthConfigured({
+        GOOGLE_CLIENT_ID: "client-id.apps.googleusercontent.com",
+        GOOGLE_CLIENT_SECRET: "secret-val",
+      }),
+    ).toBe(true);
+    expect(
+      isGoogleOAuthConfigured({ GOOGLE_CLIENT_ID: "only-id", GOOGLE_CLIENT_SECRET: " " }),
+    ).toBe(false);
+    expect(isGoogleOAuthConfigured({ NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED: "1" })).toBe(true);
+    expect(isGoogleOAuthConfigured({})).toBe(false);
+
+    expect(
+      isSafeOAuthRedirectUrl(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=123",
+        "https://ledger.example.com",
+      ),
+    ).toBe(true);
+    expect(isSafeOAuthRedirectUrl("http://localhost:4101/requests", "http://localhost:4101")).toBe(
+      true,
+    );
+    expect(isSafeOAuthRedirectUrl("javascript:alert(1)", "https://ledger.example.com")).toBe(false);
+    expect(isSafeOAuthRedirectUrl("http://evil.example/steal", "https://ledger.example.com")).toBe(
+      false,
+    );
+
+    expect(humanizeAuthError("account_not_linked")).toMatch(/email and password|linked/i);
+    expect(humanizeAuthError("access_denied")).toMatch(/canceled|cancelled|denied/i);
+    expect(humanizeAuthError(null)).toBeNull();
+
+    const signInPageSrc = readFileSync(join(cockpitRoot, "src/app/sign-in/page.tsx"), "utf8");
+    const signInFormSrc = readFileSync(
+      join(cockpitRoot, "src/app/sign-in/sign-in-form.tsx"),
+      "utf8",
+    );
+    expect(signInPageSrc).toContain("isGoogleOAuthConfigured");
+    expect(signInFormSrc).toContain("Continue with Google");
+    expect(signInFormSrc).toContain("signInWithGoogle");
+
+    const authSrc = readFileSync(join(cockpitRoot, "../../packages/server/src/auth.ts"), "utf8");
+    expect(authSrc).toContain("trustedProviders");
+  });
 });

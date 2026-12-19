@@ -13,3 +13,8 @@ body {
 [data-slot="decision-card"] > div:last-child {
   flex-wrap: wrap;
 }
+
+.aui-mono {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

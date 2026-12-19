@@ -617,6 +617,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         name: input.ownerName,
       });
       userId = created.user.id;
+      await cfg.pool.query(`UPDATE "user" SET "emailVerified" = TRUE WHERE id = $1`, [userId]);
     }
 
     const orgId = newId("org");

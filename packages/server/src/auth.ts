@@ -81,6 +81,12 @@ export function createActionLedgerAuth(cfg: AuthConfig) {
               clientSecret: cfg.google.clientSecret,
             },
           },
+          account: {
+            accountLinking: {
+              enabled: true,
+              trustedProviders: ["google"],
+            },
+          },
         }
       : {}),
     session: {
