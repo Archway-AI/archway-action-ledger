@@ -190,6 +190,11 @@ export const cockpitApi = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  signInWithGoogle: (callbackURL = "/requests", errorCallbackURL = "/sign-in") =>
+    apiFetch<{ url?: string; redirect: boolean }>("/api/auth/sign-in/social", {
+      method: "POST",
+      body: JSON.stringify({ provider: "google", callbackURL, errorCallbackURL }),
+    }),
   signOut: () =>
     apiFetch<{ success?: boolean }>("/api/auth/sign-out", {
       method: "POST",

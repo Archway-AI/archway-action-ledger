@@ -12,6 +12,14 @@ import {
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
 import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
 import { extractSafeEvidence, projectDecisionCard, safeTraceUrl } from "../../lib/impact-preview";
+import {
+  ORG_CHANGE_EVENT,
+  readStoredOrgId,
+  readUrlOrgParam,
+  resolveSelectedOrgId,
+  withOrgParam,
+  writeStoredOrgId,
+} from "../../lib/org-selection";
 
 export default function RequestsPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
@@ -35,11 +43,12 @@ export default function RequestsPage() {
       const requestedAction = search?.get("action") || null;
 
       const me = await cockpitApi.me();
-      const targetOrg =
-        (requestedOrg && me.orgs.some((o) => o.id === requestedOrg) ? requestedOrg : null) ??
-        me.orgs[0]?.id ??
-        null;
+      const targetOrg = resolveSelectedOrgId(me.orgs, {
+        queryOrg: requestedOrg ?? readUrlOrgParam(),
+        storedOrg: readStoredOrgId(),
+      });
       setOrgId(targetOrg);
+      writeStoredOrgId(targetOrg);
       if (!targetOrg) return;
 
       const [pendingRes, unknownRes, violationRes] = await Promise.all([
@@ -65,6 +74,7 @@ export default function RequestsPage() {
             setFocusedAction(null);
           } else {
             setFocusedAction(single.action);
+            setExpandedId((prev) => prev ?? single.action.id);
           }
         } catch {
           setFocusedAction(null);
@@ -83,6 +93,17 @@ export default function RequestsPage() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOrgChange = () => void load();
+    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
+    window.addEventListener("popstate", onOrgChange);
+    return () => {
+      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
+      window.removeEventListener("popstate", onOrgChange);
+    };
   }, [load]);
 
   // Expand and scroll when clicking DecisionCard's built-in "View details →" (#details-<id>) anchor
@@ -248,58 +269,156 @@ export default function RequestsPage() {
       ) : null}
 
       {focusedAction ? (
-        <section aria-label="Focused action" className="flex flex-col gap-3">
+        <section aria-label="Focused action" className="flex min-w-0 flex-col gap-3">
           <h2 className="text-xs font-semibold tracking-wider text-ds-muted uppercase">
             Linked action (already resolved)
           </h2>
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-base">
-                  {focusedAction.summary ?? focusedAction.action}
-                </CardTitle>
-                <Badge tone="neutral">{focusedAction.status}</Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2 text-sm text-ds-muted">
-              <p>
-                Target <span className="aui-mono">{focusedAction.target}</span> · Agent{" "}
-                <span className="aui-mono">{focusedAction.agentName ?? focusedAction.agentId}</span>
-              </p>
-              <a href="/ledger" className="text-xs underline">
-                Inspect full receipt chain in Ledger →
-              </a>
-            </CardContent>
-          </Card>
+          {(() => {
+            const focusedTraceHref = safeTraceUrl(focusedAction);
+            const focusedEvidence = extractSafeEvidence(focusedAction);
+            const focusedExpanded = expandedId === focusedAction.id;
+            return (
+              <Card className="min-w-0 overflow-hidden">
+                <CardHeader>
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                    <CardTitle className="min-w-0 flex-1 break-words text-base">
+                      {focusedAction.summary ?? focusedAction.action}
+                    </CardTitle>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {focusedAction.attestation ? (
+                        <Badge
+                          tone={
+                            focusedAction.attestation === "warrant_governed"
+                              ? "ok"
+                              : focusedAction.attestation === "policy_auto"
+                                ? "neutral"
+                                : "warn"
+                          }
+                        >
+                          {focusedAction.attestation === "warrant_governed"
+                            ? "Warrant-gated"
+                            : focusedAction.attestation === "policy_auto"
+                              ? "Policy auto"
+                              : "Observed hook"}
+                        </Badge>
+                      ) : null}
+                      {focusedAction.policyViolation ? (
+                        <Badge tone="err">policy_violation</Badge>
+                      ) : null}
+                      <Badge tone="neutral">{focusedAction.status}</Badge>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="flex min-w-0 flex-col gap-3 text-sm text-ds-muted">
+                  <p className="min-w-0 break-words">
+                    Action <span className="aui-mono break-all">{focusedAction.action}</span> ·
+                    Target <span className="aui-mono break-all">{focusedAction.target}</span> ·
+                    Agent{" "}
+                    <span className="aui-mono break-all">
+                      {focusedAction.agentName ?? focusedAction.agentId}
+                    </span>
+                  </p>
+                  {focusedAction.rationale ? (
+                    <p className="rounded-md bg-ds-subtle px-3 py-2 text-xs break-words text-ds-foreground">
+                      <span className="font-semibold text-ds-muted">Why: </span>
+                      {focusedAction.rationale}
+                    </p>
+                  ) : null}
+                  {focusedEvidence ? (
+                    <EvidenceThumb {...focusedEvidence} className="max-h-48 max-w-xs" />
+                  ) : null}
+                  {focusedAction.outcome ? (
+                    <p className="text-xs break-words text-ds-muted">
+                      <span className="font-semibold text-ds-foreground">Outcome: </span>
+                      <span className="aui-mono">{focusedAction.outcome.status}</span>
+                      {focusedAction.outcome.summary ? ` — ${focusedAction.outcome.summary}` : ""}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <a href={withOrgParam("/ledger", orgId)} className="underline">
+                      Inspect full receipt chain in Ledger →
+                    </a>
+                    {focusedTraceHref ? (
+                      <a
+                        href={focusedTraceHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-ds-foreground"
+                      >
+                        Open full trace →
+                      </a>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-expanded={focusedExpanded}
+                      aria-controls={focusedExpanded ? `details-${focusedAction.id}` : undefined}
+                      className="underline hover:text-ds-foreground"
+                      onClick={() => setExpandedId(focusedExpanded ? null : focusedAction.id)}
+                    >
+                      {focusedExpanded
+                        ? "Hide cryptographic proof & payload"
+                        : "Inspect cryptographic proof & payload"}
+                    </button>
+                  </div>
+                  {focusedExpanded ? (
+                    <div id={`details-${focusedAction.id}`} className="flex min-w-0 flex-col gap-2">
+                      <ReceiptAuditSection
+                        audit={{
+                          requestId: focusedAction.id,
+                          revision: 1,
+                          previewDigest: focusedAction.payloadSha256,
+                          policyBundle: focusedAction.policyReason,
+                        }}
+                      />
+                      <pre className="aui-mono overflow-x-auto rounded-md border border-ds-line bg-ds-subtle p-3 text-xs text-ds-foreground">
+                        {JSON.stringify(
+                          {
+                            target: focusedAction.target,
+                            input: focusedAction.input,
+                            ...(focusedAction.outcome ? { outcome: focusedAction.outcome } : {}),
+                            ...(focusedAction.trace ? { trace: focusedAction.trace } : {}),
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
+                  ) : null}
+                </CardContent>
+              </Card>
+            );
+          })()}
         </section>
       ) : null}
 
       {policyAlerts.length > 0 ? (
-        <section aria-label="Policy alerts" className="flex flex-col gap-3">
+        <section aria-label="Policy alerts" className="flex min-w-0 flex-col gap-3">
           <h2 className="text-xs font-semibold tracking-wider text-ds-danger uppercase">
             Policy alerts (observed bypass or deny match)
           </h2>
           {policyAlerts.map((a) => {
             const traceHref = safeTraceUrl(a);
             return (
-              <Card key={a.id} className="border-ds-danger/60">
+              <Card key={a.id} className="min-w-0 overflow-hidden border-ds-danger/60">
                 <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle className="text-base">{a.summary ?? a.action}</CardTitle>
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                    <CardTitle className="min-w-0 flex-1 break-words text-base">
+                      {a.summary ?? a.action}
+                    </CardTitle>
                     <Badge tone="err">policy_violation</Badge>
                   </div>
                 </CardHeader>
-                <CardContent className="flex flex-col gap-2 text-sm text-ds-muted">
-                  <p>
-                    Action <span className="aui-mono">{a.action}</span> on{" "}
-                    <span className="aui-mono">{a.target}</span> · Agent{" "}
-                    <span className="aui-mono">{a.agentName ?? a.agentId}</span>
+                <CardContent className="flex min-w-0 flex-col gap-2 text-sm text-ds-muted">
+                  <p className="min-w-0 break-words">
+                    Action <span className="aui-mono break-all">{a.action}</span> on{" "}
+                    <span className="aui-mono break-all">{a.target}</span> · Agent{" "}
+                    <span className="aui-mono break-all">{a.agentName ?? a.agentId}</span>
                   </p>
                   {a.rationale ? (
-                    <p className="text-xs text-ds-foreground">Why: {a.rationale}</p>
+                    <p className="break-words text-xs text-ds-foreground">Why: {a.rationale}</p>
                   ) : null}
                   <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <a href="/activity" className="underline">
+                    <a href={withOrgParam("/activity", orgId)} className="underline">
                       Review &amp; coach in Activity →
                     </a>
                     {traceHref ? (
@@ -316,22 +435,24 @@ export default function RequestsPage() {
       ) : null}
 
       {unknownOutcomes.length > 0 ? (
-        <section aria-label="Needs resolution" className="flex flex-col gap-3">
+        <section aria-label="Needs resolution" className="flex min-w-0 flex-col gap-3">
           <h2 className="text-xs font-semibold tracking-wider text-ds-warning uppercase">
             Needs resolution (uncertain external effect)
           </h2>
           {unknownOutcomes.map((a) => (
-            <Card key={a.id} className="border-ds-warning/50">
+            <Card key={a.id} className="min-w-0 overflow-hidden border-ds-warning/50">
               <CardHeader>
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-base">{a.summary ?? a.action}</CardTitle>
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                  <CardTitle className="min-w-0 flex-1 break-words text-base">
+                    {a.summary ?? a.action}
+                  </CardTitle>
                   <Badge tone="warn">outcome_unknown</Badge>
                 </div>
               </CardHeader>
-              <CardContent className="flex flex-col gap-3">
-                <p className="text-sm text-ds-muted">
-                  Target <span className="aui-mono">{a.target}</span> · Agent{" "}
-                  <span className="aui-mono">{a.agentName ?? a.agentId}</span>
+              <CardContent className="flex min-w-0 flex-col gap-3">
+                <p className="min-w-0 break-words text-sm text-ds-muted">
+                  Target <span className="aui-mono break-all">{a.target}</span> · Agent{" "}
+                  <span className="aui-mono break-all">{a.agentName ?? a.agentId}</span>
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input

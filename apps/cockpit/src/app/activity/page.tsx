@@ -12,6 +12,14 @@ import {
   type CockpitFeedbackSignal,
 } from "../../lib/api";
 import { extractSafeEvidence, humanizePolicyReason, safeTraceUrl } from "../../lib/impact-preview";
+import {
+  ORG_CHANGE_EVENT,
+  readStoredOrgId,
+  readUrlOrgParam,
+  resolveSelectedOrgId,
+  withOrgParam,
+  writeStoredOrgId,
+} from "../../lib/org-selection";
 
 type ActivityFilter = "all" | "agent_reported" | "policy_auto" | "warrant_governed" | "violations";
 
@@ -55,9 +63,13 @@ export default function ActivityPage() {
     try {
       setError(null);
       const me = await cockpitApi.me();
-      const firstOrg = me.orgs[0]?.id ?? null;
-      setOrgId(firstOrg);
-      if (!firstOrg) return;
+      const activeOrg = resolveSelectedOrgId(me.orgs, {
+        queryOrg: readUrlOrgParam(),
+        storedOrg: readStoredOrgId(),
+      });
+      setOrgId(activeOrg);
+      writeStoredOrgId(activeOrg);
+      if (!activeOrg) return;
       const query =
         filter === "violations"
           ? { policyViolation: true, limit: 100 }
@@ -65,8 +77,8 @@ export default function ActivityPage() {
             ? { limit: 100 }
             : { attestation: filter, limit: 100 };
       const [actRes, fbRes] = await Promise.all([
-        cockpitApi.listActions(firstOrg, query),
-        cockpitApi.listFeedback(firstOrg, { limit: 200 }),
+        cockpitApi.listActions(activeOrg, query),
+        cockpitApi.listFeedback(activeOrg, { limit: 200 }),
       ]);
       setActions(actRes.actions);
       const grouped: Record<string, CockpitFeedbackEntry[]> = {};
@@ -81,6 +93,17 @@ export default function ActivityPage() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOrgChange = () => void load();
+    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
+    window.addEventListener("popstate", onOrgChange);
+    return () => {
+      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
+      window.removeEventListener("popstate", onOrgChange);
+    };
   }, [load]);
 
   async function quickFeedback(actionId: string, signal: CockpitFeedbackSignal) {
@@ -187,23 +210,26 @@ export default function ActivityPage() {
             const isCoaching = coachingId === a.id;
 
             return (
-              <Card key={a.id} className={a.policyViolation ? "border-ds-danger/60" : undefined}>
-                <CardContent className="flex flex-col gap-3 py-4">
+              <Card
+                key={a.id}
+                className={`min-w-0 overflow-hidden${a.policyViolation ? " border-ds-danger/60" : ""}`}
+              >
+                <CardContent className="flex min-w-0 flex-col gap-3 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-ds-muted">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-ds-muted">
                         <Badge tone={att.tone}>{att.label}</Badge>
                         {a.policyViolation ? <Badge tone="err">Policy alert</Badge> : null}
                         <Badge tone="neutral">{a.outcome?.status ?? a.status}</Badge>
-                        <span className="aui-mono">{a.action}</span>
+                        <span className="aui-mono break-all">{a.action}</span>
                         <span>·</span>
-                        <span>{a.agentName ?? a.agentId}</span>
+                        <span className="break-all">{a.agentName ?? a.agentId}</span>
                       </div>
-                      <div className="text-sm font-semibold text-ds-foreground">
+                      <div className="break-words text-sm font-semibold text-ds-foreground">
                         {a.summary ?? `${a.action} on ${a.target}`}
                       </div>
-                      <div className="text-xs text-ds-muted">
-                        Target: <span className="aui-mono">{a.target}</span> ·{" "}
+                      <div className="break-words text-xs text-ds-muted">
+                        Target: <span className="aui-mono break-all">{a.target}</span> ·{" "}
                         {humanizePolicyReason(a.policyReason)}
                       </div>
                     </div>
@@ -293,7 +319,7 @@ export default function ActivityPage() {
                       Correct (-)
                     </Button>
                     <a
-                      href={`/requests?action=${encodeURIComponent(a.id)}`}
+                      href={withOrgParam(`/requests?action=${encodeURIComponent(a.id)}`, orgId)}
                       className="ml-auto text-xs text-ds-muted underline hover:text-ds-foreground"
                     >
                       Inspect →

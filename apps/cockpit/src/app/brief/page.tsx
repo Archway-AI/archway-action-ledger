@@ -1,9 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AutonomyLadderBadge, ExecutiveAwarenessList } from "@archwayai/ui/decision";
 import { Badge, Card, CardContent } from "@archwayai/ui/ui";
 import { cockpitApi, type BriefResponse } from "../../lib/api";
+import {
+  ORG_CHANGE_EVENT,
+  readStoredOrgId,
+  readUrlOrgParam,
+  resolveSelectedOrgId,
+  withOrgParam,
+  writeStoredOrgId,
+} from "../../lib/org-selection";
 
 /**
  * Strictly read-only Executive Awareness & Autonomy Brief: zero approval buttons by design.
@@ -13,26 +21,44 @@ export default function BriefPage() {
   const [brief, setBrief] = useState<BriefResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const me = await cockpitApi.me();
-        const firstOrg = me.orgs[0]?.id ?? null;
-        setOrgId(firstOrg);
-        if (!firstOrg) return;
-        setBrief(await cockpitApi.getBrief(firstOrg));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load brief");
-      }
-    })();
+  const load = useCallback(async () => {
+    try {
+      setError(null);
+      const me = await cockpitApi.me();
+      const activeOrg = resolveSelectedOrgId(me.orgs, {
+        queryOrg: readUrlOrgParam(),
+        storedOrg: readStoredOrgId(),
+      });
+      setOrgId(activeOrg);
+      writeStoredOrgId(activeOrg);
+      if (!activeOrg) return;
+      setBrief(await cockpitApi.getBrief(activeOrg));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load brief");
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOrgChange = () => void load();
+    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
+    window.addEventListener("popstate", onOrgChange);
+    return () => {
+      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
+      window.removeEventListener("popstate", onOrgChange);
+    };
+  }, [load]);
 
   const rows = (brief?.notableDecisions ?? []).map((d) => ({
     id: d.id,
     timeLabel: new Date(d.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     actorLabel: `${d.actorLabel} (${d.channel})`,
     summary: `${d.verdict.toUpperCase()} ${d.action} on ${d.target}${d.declineReason ? ` — ${d.declineReason}` : ""}`,
-    inspectHref: "/ledger",
+    inspectHref: withOrgParam("/ledger", orgId),
   }));
 
   const rollup = brief?.autonomyRollup ?? [];
@@ -102,13 +128,13 @@ export default function BriefPage() {
         ) : (
           <div className="flex flex-col gap-2">
             {rollup.map((row) => (
-              <Card key={`${row.agentId}:${row.action}`}>
+              <Card key={`${row.agentId}:${row.action}`} className="min-w-0 overflow-hidden">
                 <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="aui-mono text-sm font-medium text-ds-foreground">
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="aui-mono break-all text-sm font-medium text-ds-foreground">
                       {row.action}
                     </span>
-                    <span className="aui-num text-xs text-ds-muted">
+                    <span className="aui-num break-words text-xs text-ds-muted">
                       {row.agentName ?? row.agentId} · {row.totalActions} actions ·{" "}
                       {row.reviewedCount} reviewed
                     </span>

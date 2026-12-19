@@ -3,6 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, CardContent, CardHeader, Input } from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
+import {
+  ORG_CHANGE_EVENT,
+  readStoredOrgId,
+  readUrlOrgParam,
+  resolveSelectedOrgId,
+  writeStoredOrgId,
+} from "../../lib/org-selection";
 
 export default function ControlsPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
@@ -17,16 +24,35 @@ export default function ControlsPage() {
 
   const load = useCallback(async () => {
     const me = await cockpitApi.me();
-    const id = me.orgs[0]?.id ?? null;
-    setOrgId(id);
-    if (!id) return;
-    const c = await cockpitApi.getControls(id);
+    const activeOrg = resolveSelectedOrgId(me.orgs, {
+      queryOrg: readUrlOrgParam(),
+      storedOrg: readStoredOrgId(),
+    });
+    setOrgId(activeOrg);
+    writeStoredOrgId(activeOrg);
+    if (!activeOrg) return;
+    const c = await cockpitApi.getControls(activeOrg);
     setControls(c);
     setPolicyText(JSON.stringify(c.policy.rules, null, 2));
   }, []);
 
   useEffect(() => {
     void load().catch((e) => setMessage(e instanceof Error ? e.message : "Sign in required"));
+  }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOrgChange = () => {
+      setMintedKey(null);
+      setMessage(null);
+      void load().catch((e) => setMessage(e instanceof Error ? e.message : "Sign in required"));
+    };
+    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
+    window.addEventListener("popstate", onOrgChange);
+    return () => {
+      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
+      window.removeEventListener("popstate", onOrgChange);
+    };
   }, [load]);
 
   async function savePolicy() {
@@ -135,11 +161,12 @@ export default function ControlsPage() {
               No active kill switches. System accepting actions.
             </p>
           )}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Input
               placeholder="Reason for org-wide stop"
               value={switchReason}
               onChange={(e) => setSwitchReason(e.target.value)}
+              className="min-w-0 flex-1"
             />
             <Button variant="danger" onClick={() => void engageOrgStop()}>
               Engage Org Stop
@@ -206,7 +233,7 @@ export default function ControlsPage() {
             </Button>
           </div>
           {mintedKey ? (
-            <div className="rounded-md border border-ds-accent/40 bg-ds-subtle p-3 text-xs">
+            <div className="rounded-md border border-ds-accent/40 bg-ds-subtle p-3 text-xs break-all">
               Copy now (shown once): <code className="aui-mono font-semibold">{mintedKey}</code>
             </div>
           ) : null}
@@ -214,9 +241,9 @@ export default function ControlsPage() {
             {(controls?.apiKeys ?? []).map((k) => (
               <div
                 key={k.id}
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-ds-line py-2"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-ds-line py-2"
               >
-                <span>
+                <span className="min-w-0 break-all">
                   <strong className="text-ds-foreground">{k.name}</strong> ({k.agentId})
                 </span>
                 <div className="flex items-center gap-2">
