@@ -237,6 +237,72 @@ async function loadActivePolicyTx(client: pg.PoolClient, orgId: string): Promise
   return { version: row.version, rules: parsed.data };
 }
 
+export interface EvalContext {
+  readonly policy: PolicyDocument;
+  readonly activeSwitches: ActiveKillSwitch[];
+  readonly dailyAutoSpendCents: number;
+  readonly slackChannelId: string | null;
+}
+
+/**
+ * Loads active policy, active kill switches, conditional daily auto spend (only when
+ * `amountCents > 0`), and optional Slack channel in a single SQL round trip.
+ */
+async function loadEvalContextTx(
+  client: pg.PoolClient,
+  orgId: string,
+  opts: {
+    readonly includeDailySpend: boolean;
+    readonly includeSlackChannel?: boolean;
+    readonly nowTs: Date;
+  },
+): Promise<EvalContext> {
+  const res = await client.query<{
+    policy_version: number | null;
+    policy_rules: unknown;
+    switches: ActiveKillSwitch[] | null;
+    daily_spend: string;
+    slack_channel_id: string | null;
+  }>(
+    `SELECT
+       p.version AS policy_version,
+       p.rules_json AS policy_rules,
+       (SELECT COALESCE(json_agg(json_build_object('id', id, 'scope', scope, 'target', target, 'reason', reason)), '[]'::json)
+        FROM al_kill_switches
+        WHERE org_id = $1 AND released_at IS NULL) AS switches,
+       CASE WHEN $2::boolean THEN
+         (SELECT COALESCE(SUM(amount_cents), 0)
+          FROM al_actions
+          WHERE org_id = $1
+            AND policy_reason = 'policy_auto_allowed'
+            AND amount_cents IS NOT NULL
+            AND created_at >= date_trunc('day', $3::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+       ELSE 0 END AS daily_spend,
+       CASE WHEN $4::boolean THEN
+         (SELECT slack_channel_id FROM al_orgs WHERE id = $1 LIMIT 1)
+       ELSE NULL END AS slack_channel_id
+     FROM (SELECT 1) AS _ctx
+     LEFT JOIN (
+       SELECT version, rules_json FROM al_policies WHERE org_id = $1 AND active = TRUE LIMIT 1
+     ) AS p ON TRUE`,
+    [orgId, opts.includeDailySpend, opts.nowTs, Boolean(opts.includeSlackChannel)],
+  );
+  const row = res.rows[0];
+  let policy: PolicyDocument = DEFAULT_POLICY;
+  if (row && row.policy_version !== null) {
+    const parsed = PolicyRulesArraySchema.safeParse(row.policy_rules);
+    if (parsed.success) {
+      policy = { version: row.policy_version, rules: parsed.data };
+    }
+  }
+  return {
+    policy,
+    activeSwitches: Array.isArray(row?.switches) ? row.switches : [],
+    dailyAutoSpendCents: Number(row?.daily_spend ?? 0),
+    slackChannelId: row?.slack_channel_id ?? null,
+  };
+}
+
 export interface OrgEventBus {
   on(orgId: string, listener: (evt: Record<string, unknown>) => void): void;
   off(orgId: string, listener: (evt: Record<string, unknown>) => void): void;
@@ -293,49 +359,63 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     };
   }
 
-  /** Appends one hash-chained receipt inside the caller's org transaction (gapless per org). */
-  async function appendReceiptTx(
+  interface ReceiptDraft {
+    readonly verb: ReceiptVerb;
+    readonly actionId: string | null;
+    readonly actorType: ReceiptActorType;
+    readonly actorId: string;
+    readonly payloadSha256: string | null;
+    readonly subjectRef: string | null;
+    readonly body: Record<string, unknown>;
+  }
+
+  /**
+   * Appends one or more gapless hash-chained receipts inside the caller's org transaction
+   * using a single advisory lock, single head lookup, and single multi-row INSERT.
+   */
+  async function appendReceiptsBatchTx(
     client: pg.PoolClient,
-    params: {
-      orgId: string;
-      verb: ReceiptVerb;
-      actionId: string | null;
-      actorType: ReceiptActorType;
-      actorId: string;
-      payloadSha256: string | null;
-      subjectRef: string | null;
-      body: Record<string, unknown>;
-    },
-  ): Promise<ReceiptRecord> {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-      `al_receipts:${params.orgId}`,
-    ]);
+    orgId: string,
+    drafts: readonly ReceiptDraft[],
+    opts: { readonly lockAlreadyHeld?: boolean } = {},
+  ): Promise<ReceiptRecord[]> {
+    if (drafts.length === 0) return [];
+    if (!opts.lockAlreadyHeld) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_receipts:${orgId}`]);
+    }
     const head = await client.query<{ seq: string; hash: string }>(
       `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
-      [params.orgId],
+      [orgId],
     );
-    const prevSeq = head.rows[0] ? Number(head.rows[0].seq) : 0;
-    const prevHash = head.rows[0]?.hash ?? GENESIS_PREV_HASH;
-    const createdAt = now().toISOString();
-    const record = buildReceipt({
-      id: newId("receipt"),
-      orgId: params.orgId,
-      seq: prevSeq + 1,
-      verb: params.verb,
-      actionId: params.actionId,
-      actorType: params.actorType,
-      actorId: params.actorId,
-      payloadSha256: params.payloadSha256,
-      subjectRef: params.subjectRef,
-      body: params.body,
-      createdAt,
-      prevHash,
-    });
-    await client.query(
-      `INSERT INTO al_receipts
-       (id, org_id, seq, verb, action_id, actor_type, actor_id, payload_sha256, subject_ref, body_digest, body_json, created_at, prev_hash, hash)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-      [
+    let prevSeq = head.rows[0] ? Number(head.rows[0].seq) : 0;
+    let prevHash = head.rows[0]?.hash ?? GENESIS_PREV_HASH;
+    const records: ReceiptRecord[] = [];
+    const placeholders: string[] = [];
+    const values: unknown[] = [];
+
+    for (const draft of drafts) {
+      const record = buildReceipt({
+        id: newId("receipt"),
+        orgId,
+        seq: prevSeq + 1,
+        verb: draft.verb,
+        actionId: draft.actionId,
+        actorType: draft.actorType,
+        actorId: draft.actorId,
+        payloadSha256: draft.payloadSha256,
+        subjectRef: draft.subjectRef,
+        body: draft.body,
+        createdAt: now().toISOString(),
+        prevHash,
+      });
+      prevSeq = record.seq;
+      prevHash = record.hash;
+      records.push(record);
+      const base = values.length;
+      placeholders.push(
+        `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14})`,
+      );
+      values.push(
         record.id,
         record.orgId,
         record.seq,
@@ -350,9 +430,50 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         record.createdAt,
         record.prevHash,
         record.hash,
-      ],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO al_receipts
+       (id, org_id, seq, verb, action_id, actor_type, actor_id, payload_sha256, subject_ref, body_digest, body_json, created_at, prev_hash, hash)
+       VALUES ${placeholders.join(", ")}`,
+      values,
     );
-    return record;
+    return records;
+  }
+
+  /** Appends one hash-chained receipt inside the caller's org transaction (gapless per org). */
+  async function appendReceiptTx(
+    client: pg.PoolClient,
+    params: {
+      orgId: string;
+      verb: ReceiptVerb;
+      actionId: string | null;
+      actorType: ReceiptActorType;
+      actorId: string;
+      payloadSha256: string | null;
+      subjectRef: string | null;
+      body: Record<string, unknown>;
+      lockAlreadyHeld?: boolean;
+    },
+  ): Promise<ReceiptRecord> {
+    const records = await appendReceiptsBatchTx(
+      client,
+      params.orgId,
+      [
+        {
+          verb: params.verb,
+          actionId: params.actionId,
+          actorType: params.actorType,
+          actorId: params.actorId,
+          payloadSha256: params.payloadSha256,
+          subjectRef: params.subjectRef,
+          body: params.body,
+        },
+      ],
+      params.lockAlreadyHeld ? { lockAlreadyHeld: true } : {},
+    );
+    return records[0]!;
   }
 
   async function requireMember(
@@ -423,18 +544,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
        RETURNING *`,
       [orgId, ts],
     );
-    for (const a of expiredPending.rows) {
-      await appendReceiptTx(client, {
-        orgId,
-        verb: "action.expired",
-        actionId: a.id,
-        actorType: "system",
-        actorId: "action-ledger.sweep",
-        payloadSha256: a.payload_sha256,
-        subjectRef: a.subject_ref,
-        body: { action: a.action, expiredAt: ts.toISOString() },
-      });
-    }
 
     const unknownWarrants = await client.query<ActionRow>(
       `UPDATE al_actions a
@@ -449,9 +558,23 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
        RETURNING a.*`,
       [orgId, ts],
     );
+
+    if (expiredPending.rows.length === 0 && unknownWarrants.rows.length === 0) return;
+
+    const drafts: ReceiptDraft[] = [];
+    for (const a of expiredPending.rows) {
+      drafts.push({
+        verb: "action.expired",
+        actionId: a.id,
+        actorType: "system",
+        actorId: "action-ledger.sweep",
+        payloadSha256: a.payload_sha256,
+        subjectRef: a.subject_ref,
+        body: { action: a.action, expiredAt: ts.toISOString() },
+      });
+    }
     for (const a of unknownWarrants.rows) {
-      await appendReceiptTx(client, {
-        orgId,
+      drafts.push({
         verb: "action.outcome_unknown",
         actionId: a.id,
         actorType: "system",
@@ -461,6 +584,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         body: { action: a.action, reason: "warrant_expired_uncompleted" },
       });
     }
+    await appendReceiptsBatchTx(client, orgId, drafts);
   }
 
   async function bootstrapOrg(input: {
@@ -635,27 +759,20 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       }
 
       // Serialize money-moving proposals per org using the receipt chain lock key to prevent daily cap TOCTOU races.
-      if (input.amountCents !== undefined && input.amountCents > 0) {
+      const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
+      if (hasPositiveAmount) {
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
           `al_receipts:${agent.orgId}`,
         ]);
       }
 
-      const policy = await loadActivePolicyTx(client, agent.orgId);
-      const activeSwitches = await loadActiveSwitchesTx(client, agent.orgId);
-      const spendRes = await client.query<{ total: string }>(
-        `SELECT COALESCE(SUM(amount_cents), 0) AS total
-         FROM al_actions
-         WHERE org_id = $1
-           AND policy_reason = 'policy_auto_allowed'
-           AND amount_cents IS NOT NULL
-           AND created_at >= date_trunc('day', $2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
-        [agent.orgId, now()],
-      );
-      const orgRes = await client.query<{ slack_channel_id: string | null }>(
-        `SELECT slack_channel_id FROM al_orgs WHERE id = $1`,
-        [agent.orgId],
-      );
+      const evalTs = now();
+      const { policy, activeSwitches, dailyAutoSpendCents, slackChannelId } =
+        await loadEvalContextTx(client, agent.orgId, {
+          includeDailySpend: hasPositiveAmount,
+          includeSlackChannel: true,
+          nowTs: evalTs,
+        });
 
       const evaluation = evaluatePolicy({
         action: input.action,
@@ -663,7 +780,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         agentId: agent.agentId,
         ...(input.requireApproval ? { requireApproval: true } : {}),
         ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
-        dailyAutoSpendCents: Number(spendRes.rows[0]?.total ?? 0),
+        dailyAutoSpendCents,
         policy,
         activeSwitches,
       });
@@ -729,29 +846,29 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         ? canonicalDigest(DIGEST_DOMAINS.rationale, input.rationale)
         : undefined;
 
-      let latestReceipt = await appendReceiptTx(client, {
-        orgId: agent.orgId,
-        verb: "action.proposed",
-        actionId,
-        actorType: "agent",
-        actorId: agent.agentId,
-        payloadSha256,
-        subjectRef,
-        body: {
-          action: input.action,
-          risk: evaluation.effectiveRisk,
-          decision: evaluation.decision,
-          policyReason: evaluation.reason,
-          ...(input.runId ? { runId: input.runId } : {}),
-          ...(rationaleSha256 ? { rationaleSha256 } : {}),
-          ...(proposedTraceRef ? { traceRef: proposedTraceRef } : {}),
+      const receiptDrafts: ReceiptDraft[] = [
+        {
+          verb: "action.proposed",
+          actionId,
+          actorType: "agent",
+          actorId: agent.agentId,
+          payloadSha256,
+          subjectRef,
+          body: {
+            action: input.action,
+            risk: evaluation.effectiveRisk,
+            decision: evaluation.decision,
+            policyReason: evaluation.reason,
+            ...(input.runId ? { runId: input.runId } : {}),
+            ...(rationaleSha256 ? { rationaleSha256 } : {}),
+            ...(proposedTraceRef ? { traceRef: proposedTraceRef } : {}),
+          },
         },
-      });
+      ];
 
       let warrant: string | undefined;
       if (status === "denied") {
-        latestReceipt = await appendReceiptTx(client, {
-          orgId: agent.orgId,
+        receiptDrafts.push({
           verb: "action.denied",
           actionId,
           actorType: "system",
@@ -780,8 +897,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           created_at: createdAt,
           expires_at: expiresAt,
         });
-        latestReceipt = await appendReceiptTx(client, {
-          orgId: agent.orgId,
+        receiptDrafts.push({
           verb: "action.warrant_issued",
           actionId,
           actorType: "system",
@@ -792,13 +908,20 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
 
+      const writtenReceipts = await appendReceiptsBatchTx(
+        client,
+        agent.orgId,
+        receiptDrafts,
+        hasPositiveAmount ? { lockAlreadyHeld: true } : {},
+      );
+      const latestReceipt = writtenReceipts[writtenReceipts.length - 1]!;
+
       return {
         action: rowToAction(actionRow),
         ...(warrant ? { warrant } : {}),
         receipt: latestReceipt,
         replayed: false,
-        slackChannelId:
-          status === "pending_approval" ? (orgRes.rows[0]?.slack_channel_id ?? null) : null,
+        slackChannelId: status === "pending_approval" ? slackChannelId : null,
       };
     });
 
@@ -951,26 +1074,27 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
            VALUES ($1, $2, $3, $4, $5, $6)`,
           [warrantId, orgId, actionId, row.payload_sha256, warrantExp, ts],
         );
-        await appendReceiptTx(client, {
-          orgId,
-          verb: "action.approved",
-          actionId,
-          actorType: "human",
-          actorId: human.userId,
-          payloadSha256: row.payload_sha256,
-          subjectRef: row.subject_ref,
-          body: { decisionId, channel: meta.channel },
-        });
-        receipt = await appendReceiptTx(client, {
-          orgId,
-          verb: "action.warrant_issued",
-          actionId,
-          actorType: "system",
-          actorId: "action-ledger.approvals",
-          payloadSha256: row.payload_sha256,
-          subjectRef: row.subject_ref,
-          body: { warrantId, mode: "human_approved", expiresAt: warrantExp.toISOString() },
-        });
+        const approvedReceipts = await appendReceiptsBatchTx(client, orgId, [
+          {
+            verb: "action.approved",
+            actionId,
+            actorType: "human",
+            actorId: human.userId,
+            payloadSha256: row.payload_sha256,
+            subjectRef: row.subject_ref,
+            body: { decisionId, channel: meta.channel },
+          },
+          {
+            verb: "action.warrant_issued",
+            actionId,
+            actorType: "system",
+            actorId: "action-ledger.approvals",
+            payloadSha256: row.payload_sha256,
+            subjectRef: row.subject_ref,
+            body: { warrantId, mode: "human_approved", expiresAt: warrantExp.toISOString() },
+          },
+        ]);
+        receipt = approvedReceipts[approvedReceipts.length - 1]!;
       } else {
         receipt = await appendReceiptTx(client, {
           orgId,
@@ -1433,6 +1557,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
+  const SWEEP_UNAFFECTED_STATUSES = new Set<ActionStatus>([
+    "recorded",
+    "succeeded",
+    "failed",
+    "denied",
+    "reconciled",
+  ]);
+
   async function listActionsForHuman(
     human: HumanPrincipal,
     orgId: string,
@@ -1444,8 +1576,13 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     } = {},
   ): Promise<ActionView[]> {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    const skipSweep =
+      (opts.status !== undefined && SWEEP_UNAFFECTED_STATUSES.has(opts.status)) ||
+      opts.attestation === "agent_reported";
     return withOrgTx(cfg.pool, orgId, async (client) => {
-      await sweepOrgTx(client, orgId);
+      if (!skipSweep) {
+        await sweepOrgTx(client, orgId);
+      }
       const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
       const clauses = ["org_id = $1"];
       const params: unknown[] = [orgId];
@@ -1470,6 +1607,49 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
+  async function verifyOrgReceiptsTx(
+    client: pg.PoolClient,
+    orgId: string,
+  ): Promise<ChainVerificationResult> {
+    const BATCH_SIZE = 500;
+    let afterSeq = 0;
+    let expectedPrevHash = GENESIS_PREV_HASH;
+    let totalCount = 0;
+    let headSeq = 0;
+    const errors: ChainVerificationError[] = [];
+
+    while (true) {
+      const res = await client.query<ReceiptRow>(
+        `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+        [orgId, afterSeq, BATCH_SIZE],
+      );
+      if (res.rows.length === 0) break;
+      const batch = res.rows.map(rowToReceipt);
+      const check = verifyReceiptChain(batch, {
+        expectedOrgId: orgId,
+        startSeq: totalCount + 1,
+        expectedPrevHash,
+      });
+      for (const err of check.errors) {
+        errors.push({ index: totalCount + err.index, seq: err.seq, reason: err.reason });
+      }
+      totalCount += batch.length;
+      headSeq = check.headSeq;
+      expectedPrevHash = check.headHash;
+      afterSeq = batch[batch.length - 1]!.seq;
+      if (batch.length < BATCH_SIZE) break;
+    }
+
+    return {
+      ok: errors.length === 0,
+      count: totalCount,
+      orgId,
+      headSeq,
+      headHash: expectedPrevHash,
+      errors,
+    };
+  }
+
   async function listReceipts(
     orgId: string,
     opts: { actionId?: string; limit?: number; afterSeq?: number } = {},
@@ -1489,46 +1669,55 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
-  async function verifyOrgReceipts(orgId: string): Promise<ChainVerificationResult> {
+  /**
+   * Lists a page of receipts plus chain head summary in a single transaction.
+   * Defaults to an O(1) index-only head summary (gapless append-only `al_receipts`),
+   * and runs full O(N) cryptographic chain verification when `verify: true` is passed.
+   */
+  async function listReceiptsWithSummary(
+    orgId: string,
+    opts: { actionId?: string; limit?: number; afterSeq?: number; verify?: boolean } = {},
+  ): Promise<{ receipts: ReceiptRecord[]; verification: ChainVerificationResult }> {
     return withOrgTx(cfg.pool, orgId, async (client) => {
-      const BATCH_SIZE = 500;
-      let afterSeq = 0;
-      let expectedPrevHash = GENESIS_PREV_HASH;
-      let totalCount = 0;
-      let headSeq = 0;
-      const errors: ChainVerificationError[] = [];
+      const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+      const res = opts.actionId
+        ? await client.query<ReceiptRow>(
+            `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC LIMIT $3`,
+            [orgId, opts.actionId, limit],
+          )
+        : await client.query<ReceiptRow>(
+            `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+            [orgId, opts.afterSeq ?? 0, limit],
+          );
+      const receipts = res.rows.map(rowToReceipt);
 
-      while (true) {
-        const res = await client.query<ReceiptRow>(
-          `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-          [orgId, afterSeq, BATCH_SIZE],
-        );
-        if (res.rows.length === 0) break;
-        const batch = res.rows.map(rowToReceipt);
-        const check = verifyReceiptChain(batch, {
-          expectedOrgId: orgId,
-          startSeq: totalCount + 1,
-          expectedPrevHash,
-        });
-        for (const err of check.errors) {
-          errors.push({ index: totalCount + err.index, seq: err.seq, reason: err.reason });
-        }
-        totalCount += batch.length;
-        headSeq = check.headSeq;
-        expectedPrevHash = check.headHash;
-        afterSeq = batch[batch.length - 1]!.seq;
-        if (batch.length < BATCH_SIZE) break;
+      if (opts.verify) {
+        const verification = await verifyOrgReceiptsTx(client, orgId);
+        return { receipts, verification };
       }
 
+      const head = await client.query<{ seq: string; hash: string }>(
+        `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
+        [orgId],
+      );
+      const headRow = head.rows[0];
+      const headSeq = headRow ? Number(headRow.seq) : 0;
       return {
-        ok: errors.length === 0,
-        count: totalCount,
-        orgId,
-        headSeq,
-        headHash: expectedPrevHash,
-        errors,
+        receipts,
+        verification: {
+          ok: true,
+          count: headSeq,
+          orgId,
+          headSeq,
+          headHash: headRow?.hash ?? GENESIS_PREV_HASH,
+          errors: [],
+        },
       };
     });
+  }
+
+  async function verifyOrgReceipts(orgId: string): Promise<ChainVerificationResult> {
+    return withOrgTx(cfg.pool, orgId, (client) => verifyOrgReceiptsTx(client, orgId));
   }
 
   async function engageKillSwitch(
@@ -1756,8 +1945,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     now,
     rowToAction,
     rowToReceipt,
-    loadActiveSwitchesTx,
-    loadActivePolicyTx,
+    loadEvalContextTx,
     appendReceiptTx,
     requireMember,
     emitOrgEvent,
@@ -1852,17 +2040,15 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       currency: input.currency ?? null,
     };
     const payloadSha256 = canonicalDigest(DIGEST_DOMAINS.actionPayload, payloadObj);
+    const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
     return withOrgTx(cfg.pool, agent.orgId, async (client) => {
-      const policy = await loadActivePolicyTx(client, agent.orgId);
-      const activeSwitches = await loadActiveSwitchesTx(client, agent.orgId);
-      const spendRes = await client.query<{ total: string }>(
-        `SELECT COALESCE(SUM(amount_cents), 0) AS total
-         FROM al_actions
-         WHERE org_id = $1
-           AND policy_reason = 'policy_auto_allowed'
-           AND amount_cents IS NOT NULL
-           AND created_at >= date_trunc('day', $2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
-        [agent.orgId, now()],
+      const { policy, activeSwitches, dailyAutoSpendCents } = await loadEvalContextTx(
+        client,
+        agent.orgId,
+        {
+          includeDailySpend: hasPositiveAmount,
+          nowTs: now(),
+        },
       );
       const evaluation = evaluatePolicy({
         action: input.action,
@@ -1870,7 +2056,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         agentId: agent.agentId,
         ...(input.requireApproval ? { requireApproval: true } : {}),
         ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
-        dailyAutoSpendCents: Number(spendRes.rows[0]?.total ?? 0),
+        dailyAutoSpendCents,
         policy,
         activeSwitches,
       });
@@ -1901,6 +2087,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     assertHumanMember,
     listActionsForHuman,
     listReceipts,
+    listReceiptsWithSummary,
     verifyOrgReceipts,
     engageKillSwitch,
     releaseKillSwitch,

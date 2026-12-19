@@ -1,4 +1,32 @@
-import { DIGEST_DOMAINS, DIGEST_RE, canonicalDigest } from "./canonical.ts";
+import { createHash } from "node:crypto";
+import {
+  CanonicalizationError,
+  DIGEST_DOMAINS,
+  DIGEST_RE,
+  canonicalDigest,
+  isSimpleAscii,
+  isWellFormedString,
+  loneSurrogateIndex,
+} from "./canonical.ts";
+
+const NUL_BYTE = Buffer.from([0x00]);
+
+function encodeReceiptStr(val: string | null, field: string): string {
+  if (val === null) return "null";
+  if (typeof val !== "string") {
+    throw new CanonicalizationError("non_plain_object", `/${field}`, "expected string or null");
+  }
+  if (isSimpleAscii(val)) return `"${val}"`;
+  if (!isWellFormedString(val)) {
+    const bad = loneSurrogateIndex(val);
+    throw new CanonicalizationError(
+      "lone_surrogate",
+      `/${field}`,
+      `unpaired surrogate U+${val.charCodeAt(bad).toString(16).toUpperCase()} at index ${bad}`,
+    );
+  }
+  return JSON.stringify(val);
+}
 
 /**
  * PII-free, append-only, hash-chained receipt construction and offline chain verification.
@@ -67,20 +95,39 @@ export function computeReceiptBodyDigest(body: Record<string, unknown>): string 
 }
 
 export function computeReceiptHash(fields: Omit<ReceiptRecord, "body" | "hash">): string {
-  return canonicalDigest(DIGEST_DOMAINS.receiptEnvelope, {
-    id: fields.id,
-    orgId: fields.orgId,
-    seq: fields.seq,
-    verb: fields.verb,
-    actionId: fields.actionId,
-    actorType: fields.actorType,
-    actorId: fields.actorId,
-    payloadSha256: fields.payloadSha256,
-    subjectRef: fields.subjectRef,
-    bodyDigest: fields.bodyDigest,
-    createdAt: fields.createdAt,
-    prevHash: fields.prevHash,
-  });
+  if (!Number.isFinite(fields.seq)) {
+    throw new CanonicalizationError("non_finite_number", "/seq", String(fields.seq));
+  }
+  if (Object.is(fields.seq, -0)) {
+    throw new CanonicalizationError("negative_zero", "/seq", "-0");
+  }
+  if (Math.abs(fields.seq) > Number.MAX_SAFE_INTEGER) {
+    throw new CanonicalizationError(
+      "unsafe_number",
+      "/seq",
+      `${fields.seq} outside safe integer range`,
+    );
+  }
+  // Exact RFC 8785 UTF-16 key order for the fixed 12-field receipt envelope:
+  // actionId, actorId, actorType, bodyDigest, createdAt, id, orgId, payloadSha256, prevHash, seq, subjectRef, verb
+  const canonical =
+    `{"actionId":${encodeReceiptStr(fields.actionId, "actionId")}` +
+    `,"actorId":${encodeReceiptStr(fields.actorId, "actorId")}` +
+    `,"actorType":${encodeReceiptStr(fields.actorType, "actorType")}` +
+    `,"bodyDigest":${encodeReceiptStr(fields.bodyDigest, "bodyDigest")}` +
+    `,"createdAt":${encodeReceiptStr(fields.createdAt, "createdAt")}` +
+    `,"id":${encodeReceiptStr(fields.id, "id")}` +
+    `,"orgId":${encodeReceiptStr(fields.orgId, "orgId")}` +
+    `,"payloadSha256":${encodeReceiptStr(fields.payloadSha256, "payloadSha256")}` +
+    `,"prevHash":${encodeReceiptStr(fields.prevHash, "prevHash")}` +
+    `,"seq":${String(fields.seq)}` +
+    `,"subjectRef":${encodeReceiptStr(fields.subjectRef, "subjectRef")}` +
+    `,"verb":${encodeReceiptStr(fields.verb, "verb")}}`;
+  return createHash("sha256")
+    .update(DIGEST_DOMAINS.receiptEnvelope, "utf8")
+    .update(NUL_BYTE)
+    .update(canonical, "utf8")
+    .digest("hex");
 }
 
 export function buildReceipt(input: BuildReceiptInput): ReceiptRecord {

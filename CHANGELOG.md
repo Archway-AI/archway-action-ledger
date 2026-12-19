@@ -4,6 +4,16 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-18
+
+### Performance
+
+- **O(1) receipt listing & O(N) full export (`GET /v1/receipts`, `GET /v1/orgs/:orgId/receipts`)**: Eliminated redundant full-org chain scans on every paginated receipt page (previously `O(N)` per page / `O(N²)` across `exportAllReceipts()`). Listing now returns a single-transaction `O(1)` head summary by default, while `?verify=true` executes full server-side cryptographic chain verification and offline verifiers (`action-ledger receipts`, `action_ledger_receipts`, `verifyReceiptChain()`) verify the complete exported chain once in `O(N)`.
+- **Collapsed hot-path SQL round trips & batched receipt appends**: Combined active policy, active kill switches, conditional daily auto-spend aggregation (skipped entirely when `amountCents` is absent or `0`), and Slack channel lookup into a single SQL query (`loadEvalContextTx`), batched multi-receipt writes (`proposeAction`, `decideAction`, `sweepOrgTx`) into a single advisory lock + single multi-row `INSERT`, and skipped unnecessary `sweepOrgTx` writes on terminal `/actions` filters (`recorded`, `succeeded`, `failed`, `denied`, `reconciled`, `attestation=agent_reported`).
+- **Partial & covering Postgres indexes (`0003_perf_indexes.sql`)**: Added additive partial/covering indexes for pending approval expiry, open warrants per org, daily auto-spend `INCLUDE (amount_cents)`, org-created action/decision feeds, declined feedback lookups, and `(org_id, action_id, seq DESC)` receipt lookups.
+- **3–4× faster `@archwayai/action-ledger-core` RFC 8785 hashing & chain verification**: Replaced per-key UTF-8 `Uint8Array` allocations and generic envelope canonicalization in `canonical.ts` and `computeReceiptHash()` with native V8 `isWellFormed()`, ASCII fast paths, and fixed-order 12-field receipt serialization with 100% bit-identical conformance across all 17 cross-language vectors.
+- **Opt-in fresh-auto pre-flight skip (`ledger.govern`)**: Added optional `skipPreflightOnFreshAuto?: boolean` to `GovernOptions` (defaults to `false`) and optional `verify?: boolean` to `ledger.listReceipts()`.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

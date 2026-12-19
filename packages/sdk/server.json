@@ -3,7 +3,7 @@
   "name": "io.github.Archway-AI/action-ledger",
   "title": "Archway Action Ledger MCP",
   "description": "Agent-safe governance tools for action proposals, approvals, single-use warrants, and receipts.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "websiteUrl": "https://github.com/Archway-AI/archway-action-ledger",
   "repository": {
     "url": "https://github.com/Archway-AI/archway-action-ledger",
@@ -16,7 +16,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@archwayai/action-ledger",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "runtimeHint": "npx",
       "packageArguments": [
         {

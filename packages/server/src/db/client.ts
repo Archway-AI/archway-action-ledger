@@ -4,7 +4,11 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
-const MIGRATION_FILES = ["0001_init.sql", "0002_hooks_and_feedback.sql"] as const;
+const MIGRATION_FILES = [
+  "0001_init.sql",
+  "0002_hooks_and_feedback.sql",
+  "0003_perf_indexes.sql",
+] as const;
 
 function resolveMigrationFile(fileName: (typeof MIGRATION_FILES)[number]): string {
   const candidates = [
