@@ -1,10 +1,5 @@
 import { randomBytes } from "node:crypto";
 
-/**
- * UUIDv7 generator and TypeID-compatible prefixed public ID codec (`act_`, `org_`, `war_`, ...).
- * Preserves lexicographical time order across both canonical UUIDv7 and Crockford Base32 forms.
- */
-
 export const ARCHWAY_API_VERSION = "2026-12-12" as const;
 export const ARCHWAY_VERSION_HEADER = "x-archway-version" as const;
 

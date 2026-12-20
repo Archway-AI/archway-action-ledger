@@ -3,15 +3,6 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-/**
- * Automated packed-tarball consumer verification (`pnpm pack:check`).
- *
- * Packs `@archwayai/action-ledger-core`, `@archwayai/action-ledger-server`, and `@archwayai/action-ledger`,
- * verifies tarball manifests and legal files, installs them into a clean temp consumer project outside
- * the monorepo, typechecks under strict mode (`skipLibCheck: false`, no `@types/pg`), exercises all
- * 5 public ESM entrypoints, and runs the packaged `action-ledger verify-receipt` CLI.
- */
-
 const repoRoot = resolve(import.meta.dirname, "..");
 const rootPkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
   version: string;
@@ -252,7 +243,6 @@ writeFileSync("receipts.json", JSON.stringify({ receipts: [r1] }));
     throw new Error(`CLI verify-receipt failed: ${cliOut}`);
   }
 
-  // Exercise packaged stdio MCP server (`action-ledger mcp`) cleanly
   const mcpInput = [
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
     JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),

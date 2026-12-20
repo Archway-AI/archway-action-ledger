@@ -244,10 +244,6 @@ export interface EvalContext {
   readonly slackChannelId: string | null;
 }
 
-/**
- * Loads active policy, active kill switches, conditional daily auto spend (only when
- * `amountCents > 0`), and optional Slack channel in a single SQL round trip.
- */
 async function loadEvalContextTx(
   client: pg.PoolClient,
   orgId: string,
@@ -369,19 +365,36 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     readonly body: Record<string, unknown>;
   }
 
-  /**
-   * Appends one or more gapless hash-chained receipts inside the caller's org transaction
-   * using a single advisory lock, single head lookup, and single multi-row INSERT.
-   */
+  async function acquireOrgLedgerAndSpendLockTx(
+    client: pg.PoolClient,
+    orgId: string,
+  ): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_receipts:${orgId}`]);
+  }
+
+  async function acquireIdempotencyLockTx(
+    client: pg.PoolClient,
+    orgId: string,
+    idempotencyKey: string,
+  ): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+      `al_idem:${orgId}:${idempotencyKey}`,
+    ]);
+  }
+
+  async function acquirePolicyLockTx(client: pg.PoolClient, orgId: string): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_policy:${orgId}`]);
+  }
+
   async function appendReceiptsBatchTx(
     client: pg.PoolClient,
     orgId: string,
     drafts: readonly ReceiptDraft[],
-    opts: { readonly lockAlreadyHeld?: boolean } = {},
+    opts: { readonly orgLedgerLockHeld?: boolean } = {},
   ): Promise<ReceiptRecord[]> {
     if (drafts.length === 0) return [];
-    if (!opts.lockAlreadyHeld) {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_receipts:${orgId}`]);
+    if (!opts.orgLedgerLockHeld) {
+      await acquireOrgLedgerAndSpendLockTx(client, orgId);
     }
     const head = await client.query<{ seq: string; hash: string }>(
       `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
@@ -442,7 +455,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     return records;
   }
 
-  /** Appends one hash-chained receipt inside the caller's org transaction (gapless per org). */
   async function appendReceiptTx(
     client: pg.PoolClient,
     params: {
@@ -454,7 +466,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       payloadSha256: string | null;
       subjectRef: string | null;
       body: Record<string, unknown>;
-      lockAlreadyHeld?: boolean;
+      orgLedgerLockHeld?: boolean;
     },
   ): Promise<ReceiptRecord> {
     const records = await appendReceiptsBatchTx(
@@ -471,7 +483,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           body: params.body,
         },
       ],
-      params.lockAlreadyHeld ? { lockAlreadyHeld: true } : {},
+      params.orgLedgerLockHeld ? { orgLedgerLockHeld: true } : {},
     );
     return records[0]!;
   }
@@ -534,7 +546,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     emitter.emit(orgId, { type, at: now().toISOString(), ...payload });
   }
 
-  /** Lazily expires overdue approvals and marks uncompleted expired warrants as outcome_unknown. */
   async function sweepOrgTx(client: pg.PoolClient, orgId: string): Promise<void> {
     const ts = now();
     const expiredPending = await client.query<ActionRow>(
@@ -604,7 +615,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     apiKey: string;
     agentId: string;
   }> {
-    // Sign up via Better Auth API so password hashing & user row follow Better Auth natively.
     const existing = await cfg.pool.query<{ id: string }>(
       `SELECT id FROM "user" WHERE email = $1 LIMIT 1`,
       [input.ownerEmail.toLowerCase()],
@@ -697,11 +707,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     const result = await withOrgTx(cfg.pool, agent.orgId, async (client) => {
       await sweepOrgTx(client, agent.orgId);
 
-      // Idempotent replay check (serialized per org+key to avoid concurrent 23505 races)
       if (opts.idempotencyKey) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-          `al_idem:${agent.orgId}:${opts.idempotencyKey}`,
-        ]);
+        await acquireIdempotencyLockTx(client, agent.orgId, opts.idempotencyKey);
         const existing = await client.query<ActionRow>(
           `SELECT * FROM al_actions WHERE org_id = $1 AND idempotency_key = $2 FOR UPDATE`,
           [agent.orgId, opts.idempotencyKey],
@@ -759,12 +766,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         }
       }
 
-      // Serialize money-moving proposals per org using the receipt chain lock key to prevent daily cap TOCTOU races.
       const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
       if (hasPositiveAmount) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-          `al_receipts:${agent.orgId}`,
-        ]);
+        await acquireOrgLedgerAndSpendLockTx(client, agent.orgId);
       }
 
       const evalTs = now();
@@ -913,7 +917,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         client,
         agent.orgId,
         receiptDrafts,
-        hasPositiveAmount ? { lockAlreadyHeld: true } : {},
+        hasPositiveAmount ? { orgLedgerLockHeld: true } : {},
       );
       const latestReceipt = writtenReceipts[writtenReceipts.length - 1]!;
 
@@ -946,9 +950,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
               );
             });
           }
-        } catch {
-          // Slack delivery is a courier, never a single point of failure: Cockpit always holds the card.
-        }
+        } catch {}
       }
     }
 
@@ -1136,9 +1138,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           approverLabel: human.name || human.email,
           declineReason: input.declineReason ?? null,
         });
-      } catch {
-        // Never fail a committed decision because of a Slack chat.update error.
-      }
+      } catch {}
     }
 
     return { action: out.action, receipt: out.receipt };
@@ -1309,7 +1309,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
 
-      // Atomic single-use CAS on al_warrants (also enforces live DB expiry check)
       const consumed = await client.query<{ id: string }>(
         `UPDATE al_warrants
          SET consumed_at = $4, outcome = $5, provider_ref = $6, error_code = $7, summary = $8
@@ -1499,7 +1498,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         wRow.expires_at > now() &&
         (row.agent_id === agent.agentId || agent.scopes.includes("actions:proxy"))
       ) {
-        // Re-check kill switch against both proposing agent and caller before handing out warrant
         const switches = await loadActiveSwitchesTx(client, agent.orgId);
         const blocked =
           findBlockingSwitch(switches, row.agent_id, row.action) ??
@@ -1796,7 +1794,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   ): Promise<{ policy: PolicyDocument; receipt: ReceiptRecord }> {
     await requireMember(orgId, human.userId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`al_policy:${orgId}`]);
+      await acquirePolicyLockTx(client, orgId);
       const cur = await client.query<{ version: number }>(
         `SELECT COALESCE(MAX(version), 0) AS version FROM al_policies WHERE org_id = $1`,
         [orgId],
@@ -1947,6 +1945,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     rowToAction,
     rowToReceipt,
     loadEvalContextTx,
+    acquireOrgLedgerAndSpendLockTx,
+    acquireIdempotencyLockTx,
     appendReceiptTx,
     requireMember,
     emitOrgEvent,

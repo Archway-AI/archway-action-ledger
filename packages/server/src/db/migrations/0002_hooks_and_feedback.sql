@@ -1,6 +1,3 @@
--- Archway Action Ledger v0.2 — Hook Capture, Trace Pointers, Outcomes & Human Reinforcement Feedback
--- Strictly additive & idempotent; enforces fail-closed FORCE ROW LEVEL SECURITY on al_feedback.
-
 ALTER TABLE al_actions
   ADD COLUMN IF NOT EXISTS attestation TEXT NOT NULL DEFAULT 'warrant_governed'
     CHECK (attestation IN ('warrant_governed', 'policy_auto', 'agent_reported'));
@@ -17,7 +14,6 @@ ALTER TABLE al_actions
 ALTER TABLE al_actions
   ADD COLUMN IF NOT EXISTS policy_violation BOOLEAN NOT NULL DEFAULT FALSE;
 
--- Expand status check to include 'recorded' (1-call observed/pre-approved actions without a warrant)
 ALTER TABLE al_actions DROP CONSTRAINT IF EXISTS al_actions_status_check;
 ALTER TABLE al_actions ADD CONSTRAINT al_actions_status_check CHECK (status IN (
   'approved', 'pending_approval', 'denied', 'executing',
@@ -30,7 +26,6 @@ CREATE INDEX IF NOT EXISTS ix_al_actions_org_violation
 CREATE INDEX IF NOT EXISTS ix_al_actions_org_attestation
   ON al_actions (org_id, attestation, created_at DESC);
 
--- Append-only human reinforcement & direction feedback attached to any action (gated or observed)
 CREATE TABLE IF NOT EXISTS al_feedback (
   id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL REFERENCES al_orgs(id) ON DELETE CASCADE,
@@ -54,7 +49,6 @@ CREATE INDEX IF NOT EXISTS ix_al_feedback_org_created
 CREATE INDEX IF NOT EXISTS ix_al_feedback_org_action
   ON al_feedback (org_id, action_id, created_at DESC);
 
--- Fail-closed tenant isolation on al_feedback
 ALTER TABLE al_feedback ENABLE ROW LEVEL SECURITY;
 ALTER TABLE al_feedback FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON al_feedback;

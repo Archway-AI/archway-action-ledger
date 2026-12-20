@@ -16,7 +16,6 @@ const ALLOWED_EVIDENCE_MODES = new Set<EvidenceRenderMode>([
 const MAX_METRICS = 6;
 const CURRENCY_CODE_RE = /^[A-Z]{3}$/;
 
-// Guard against leaking raw PII (emails, phone numbers), raw hex/UUID hashes, or internal token/trace IDs onto DecisionCard.
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const PHONE_RE =
   /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}|(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4})(?!\d)/;
@@ -151,13 +150,6 @@ function parseWedgeImpactPreview(raw: unknown): ImpactPreviewProps | null {
   };
 }
 
-/**
- * Projects a governed action into deterministic `<ImpactPreview />` props for Cockpit's `<DecisionCard />`.
- *
- * - Prefers wedge-provided `action.input.impactPreview` (which is canonically hashed into `payloadSha256`,
- *   preventing preview-vs-execution bait-and-switch) after strict anti-PII / anti-hash / anti-ID validation.
- * - Falls back cleanly to deterministic action metadata when absent or invalid, staying fail-quiet on 0 exceptions.
- */
 export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
   const explicit = parseWedgeImpactPreview(action.input?.["impactPreview"]);
   if (explicit) return explicit;
@@ -208,7 +200,6 @@ export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
   };
 }
 
-/** Validates an external trace link strictly to http(s) URLs. */
 export function safeTraceUrl(action: Pick<CockpitAction, "trace">): string | null {
   const raw = action.trace?.url;
   if (typeof raw !== "string") return null;
@@ -220,10 +211,6 @@ export function safeTraceUrl(action: Pick<CockpitAction, "trace">): string | nul
   }
 }
 
-/**
- * Extracts an optional digest-bound visual preview from `action.input.evidence` with fail-closed
- * render-mode validation and zero-PII alt/badge scrubbing for `<EvidenceThumb />`.
- */
 export function extractSafeEvidence(
   action: Pick<CockpitAction, "input">,
   detailsHref?: string,
@@ -266,10 +253,6 @@ export interface DecisionCardProjection {
   readonly impact: ImpactPreviewProps;
 }
 
-/**
- * Projects ALL card-face text (`eyebrow`, `headline`, `trustLine`, and `impact`) through the
- * zero-PII / zero-hash / zero-internal-ID guard so untrusted inputs cannot leak onto `<DecisionCard />`.
- */
 export function projectDecisionCard(action: CockpitAction): DecisionCardProjection {
   const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Governed action";
   const safeAgent = isSafeCardText(action.agentName, 64)

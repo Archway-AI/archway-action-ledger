@@ -134,7 +134,7 @@ async function main() {
           ? await runHookPre(ledger, stdinText, {
               harness,
               includeReadOnly,
-              enforce: rest.includes("--enforce"),
+              mode: rest.includes("--enforce") ? "enforce" : "advisory",
             })
           : await runHookPost(ledger, stdinText, { harness, includeReadOnly, failOpen });
       if (out.stdout) process.stdout.write(`${out.stdout}\n`);

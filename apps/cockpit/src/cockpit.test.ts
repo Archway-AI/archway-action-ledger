@@ -84,7 +84,6 @@ describe("apps/cockpit invariants", () => {
       detailsHref: "#details-1",
     });
 
-    // Reject javascript: URLs and unknown modes fail-closed to omit_link_only
     expect(
       extractSafeEvidence(
         makeAction({
@@ -168,7 +167,6 @@ describe("apps/cockpit invariants", () => {
       notice: "Deterministic preview bound into digest.",
     });
 
-    // Zero / negative / float / NaN / string exceptionsCount stay fail-quiet
     for (const badCount of [0, -2, 1.5, Number.NaN, "2"]) {
       const res = deriveImpactPreview(
         makeAction({
@@ -186,7 +184,6 @@ describe("apps/cockpit invariants", () => {
       expect(res.exceptionsLabel).toBeUndefined();
     }
 
-    // Caps at 6 metrics and rejects malformed shapes cleanly back to deterministic fallback
     const capped = deriveImpactPreview(
       makeAction({
         input: {
@@ -230,7 +227,6 @@ describe("apps/cockpit invariants", () => {
     for (const sample of badSamples) {
       expect(isSafeCardText(sample, 128), sample).toBe(false);
     }
-    // Safe dates, order refs, and amounts must pass
     for (const ok of ["Order #9912", "2026-12-13", "$125.00", "+$75 over auto cap"]) {
       expect(isSafeCardText(ok, 128), ok).toBe(true);
     }
@@ -337,7 +333,6 @@ describe("apps/cockpit invariants", () => {
       const body = (await res.json()) as { code: string };
       expect(body.code).toBe("embedded_server_not_configured");
 
-      // Invalid secret (< 32 bytes) must return sanitized 503 JSON, not uncaught 500 HTML
       process.env["DATABASE_URL"] = "postgres://al_app:pass@127.0.0.1:5432/test";
       process.env["ACTION_LEDGER_AUTH_SECRET"] = "short";
       process.env["ACTION_LEDGER_WARRANT_SECRET"] = "short";

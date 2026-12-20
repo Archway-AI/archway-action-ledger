@@ -106,7 +106,6 @@ export default function RequestsPage() {
     };
   }, [load]);
 
-  // Expand and scroll when clicking DecisionCard's built-in "View details →" (#details-<id>) anchor
   useEffect(() => {
     if (typeof window === "undefined") return;
     const syncDetailsHash = () => {
@@ -124,7 +123,6 @@ export default function RequestsPage() {
     return () => window.removeEventListener("hashchange", syncDetailsHash);
   }, []);
 
-  // Live SSE auto-refresh (paused while hidden; automatically yields to polling on serverless HTTP 204)
   useEffect(() => {
     if (!orgId) return;
     let es: EventSource | null = null;
@@ -150,9 +148,7 @@ export default function RequestsPage() {
           if (parsed.type && parsed.type !== "connected") {
             void load();
           }
-        } catch {
-          // ignore malformed heartbeat frames
-        }
+        } catch {}
       });
       stream.addEventListener("error", () => {
         setLiveConnected(false);

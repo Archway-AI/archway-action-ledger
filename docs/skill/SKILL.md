@@ -3,31 +3,24 @@ name: action-ledger
 description: Hook Archway Action Ledger into agent CLIs, workflows, and tools to record pre-approved actions with rationale and outcomes, gate risky writes with human approval, and pull recent human feedback.
 ---
 
-# Archway Action Ledger Hook Skill
+# Archway Action Ledger hook skill
 
-Use Action Ledger to keep a human in the loop on high-risk actions, maintain a verifiable receipt log of consequential actions and decisions, and learn from human reinforcement and corrections.
+Use Action Ledger to gate high-risk writes with human approval, record consequential actions with rationale and outcomes, and read recent human coaching before acting.
 
-## Boundaries (Never Violate)
+## Boundaries
 
-- **Only log consequential commitments:** external writes, deploys, emails, refunds, ticket replies, merges, and meaningful decisions. Never spam Action Ledger with read-only file searches, grep calls, or raw LLM token traces.
-- **Link traces by reference:** pass `runId` and `trace: { provider, traceId, spanId, url }` instead of duplicating full transcripts.
-- **Agents never approve or submit human feedback:** human routes refuse machine keys with `403 agent_not_allowed`.
+- Log consequential commitments only. Record external writes, deploys, emails, refunds, ticket replies, merges, and decisions. Do not log read-only file reads, grep calls, or raw LLM token traces.
+- Link external traces by reference. Pass `runId` and `trace: { provider, traceId, spanId, url }` instead of copying full transcripts.
+- Agents cannot approve actions or submit human feedback.
 
-## Four Lifecycle Hooks
+## Four lifecycle hooks
 
-1. **Before deciding (`context` / `feedback`):**
-   - Pull the last 3–5 human corrections/reinforcements as passive context (`action-ledger hook context --limit 3` or MCP `action_ledger_feedback`).
-2. **Before high-risk writes (`pre` / `propose`):**
-   - Call `action_ledger_propose` (or `ledger.govern(...)` / `action-ledger hook pre --enforce`).
-   - If `pending_approval`, pause and surface `approvalUrl` to the human — never bypass the gate.
-   - Once approved, verify the single-use `war_v1` warrant right before the side effect and settle via `action_ledger_complete`.
-3. **After pre-approved or autonomous actions (`post` / `record`):**
-   - Call `action_ledger_record` (or `ledger.record(...)` / `ledger.wrap(fn, { mode: "observe" })` / `action-ledger hook post --fail-open`).
-   - Always include a crisp 1-sentence `rationale` explaining **why**, plus the immediate `outcome`.
-4. **When delayed outcomes arrive (`outcome`):**
-   - Attach downstream real-world results (`positive`, `negative`, `reverted`, metrics) via `action_ledger_outcome` or `POST /v1/actions/:id/outcome`.
+1. Before deciding (`context` or `feedback`), read the last 3 to 5 human corrections or reinforcements with `action-ledger hook context --limit 3` or the `action_ledger_feedback` MCP tool.
+2. Before a high-risk write (`pre` or `propose`), call `action_ledger_propose`, `ledger.govern(...)`, or `action-ledger hook pre --enforce`. If the response is `pending_approval`, stop and show `approvalUrl` to the human. After approval, verify the single-use `war_v1` warrant before executing the side effect and settle it with `action_ledger_complete`.
+3. After a pre-approved or autonomous action (`post` or `record`), call `action_ledger_record`, `ledger.record(...)`, `ledger.wrap(fn, { mode: "observe" })`, or `action-ledger hook post --fail-open`. Include a one-sentence `rationale` explaining why and the immediate `outcome`.
+4. When delayed outcomes arrive (`outcome`), attach downstream results (`positive`, `negative`, `reverted`, and metrics) with `action_ledger_outcome` or `POST /v1/actions/:id/outcome`.
 
-## 60-Second CLI Hook Setup
+## CLI hook setup
 
 ```bash
 export ACTION_LEDGER_URL="https://ledger.archwayai.com"

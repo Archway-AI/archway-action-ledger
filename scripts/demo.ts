@@ -1,15 +1,3 @@
-/**
- * One-command Archway Action Ledger local sandbox (`pnpm dev:demo`).
- *
- * Boots `@archwayai/action-ledger-server` on http://localhost:4100 against local Postgres 17,
- * idempotently seeds a non-sensitive synthetic `demo-brand` org with:
- * - 1 auto-allowed Vercel `eve` order tag (succeeded + receipted)
- * - 2 pending Decision Cards (Gorgias internal note + $125 refund over $50 auto cap)
- * - 1 `outcome_unknown` card ready for human reconciliation
- *
- * Start Postgres first (`docker compose up -d postgres`) and run Cockpit in another terminal
- * (`pnpm --filter @archwayai/action-ledger-cockpit dev`), then sign in at http://localhost:4101/sign-in.
- */
 import { createActionLedger } from "../packages/sdk/dist/index.mjs";
 import { governedTool } from "../packages/sdk/dist/ai-sdk.mjs";
 import {

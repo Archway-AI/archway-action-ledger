@@ -38,8 +38,8 @@ export interface AppOptions {
   readonly disableSse?: boolean;
 }
 
-const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
-const MAX_SLACK_BODY_BYTES = 256 * 1024; // 256 KiB
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const MAX_SLACK_BODY_BYTES = 256 * 1024;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 const CreateApiKeySchema = z.object({
@@ -273,7 +273,6 @@ export function createApp(opts: AppOptions) {
   }
 
   async function requireHuman(c: Context): Promise<HumanPrincipal> {
-    // Hard invariant: machine API keys are explicitly refused with a clear code if used on human routes.
     const authHeader = c.req.header("authorization") ?? "";
     if (/^Bearer\s+al_/i.test(authHeader.trim())) {
       throw new ServiceError(403, {
@@ -284,7 +283,6 @@ export function createApp(opts: AppOptions) {
         next_action: "Have an authenticated human complete this step in Cockpit or Slack.",
       });
     }
-    // CSRF protection: all cookie-authenticated mutating routes require an explicit trusted Origin.
     if (MUTATING_METHODS.has(c.req.method.toUpperCase())) {
       const secFetchSite = c.req.header("sec-fetch-site")?.toLowerCase();
       if (secFetchSite === "cross-site") {
@@ -318,7 +316,6 @@ export function createApp(opts: AppOptions) {
     return human;
   }
 
-  // Health & OpenAPI discovery
   app.get("/health", (c) =>
     c.json({ ok: true, version: ARCHWAY_API_VERSION, service: "action-ledger" }),
   );
@@ -374,10 +371,8 @@ export function createApp(opts: AppOptions) {
     }),
   );
 
-  // Better Auth native routes
   app.all("/api/auth/*", (c) => opts.auth.handler(c.req.raw));
 
-  // === 4 CORE MACHINE ENDPOINTS ===
   app.post("/v1/actions", async (c) => {
     const dryRun = c.req.query("dryRun") === "true" || c.req.query("dryRun") === "1";
     const agent = await requireAgent(c, dryRun ? "actions:read" : "actions:write");
@@ -459,7 +454,6 @@ export function createApp(opts: AppOptions) {
     return c.json(out);
   });
 
-  // === HUMAN COCKPIT & CONTROL ENDPOINTS ===
   app.get("/v1/me", async (c) => {
     const human = await requireHuman(c);
     const orgs = await opts.service.listOrgsForHuman(human);
@@ -618,7 +612,6 @@ export function createApp(opts: AppOptions) {
     return c.json(brief);
   });
 
-  // Live SSE feed for Cockpit / durable workflow wakeups
   app.get("/v1/orgs/:orgId/events", async (c) => {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
@@ -666,9 +659,7 @@ export function createApp(opts: AppOptions) {
           c.req.raw.signal.removeEventListener("abort", cleanup);
           try {
             controller.close();
-          } catch {
-            // already closed
-          }
+          } catch {}
         };
         cleanupRef = cleanup;
         send({ type: "connected", orgId });
@@ -697,7 +688,6 @@ export function createApp(opts: AppOptions) {
     return new Response(stream, { headers: sseHeaders });
   });
 
-  // === SLACK MODEL D WEBHOOK ===
   app.post("/v1/webhooks/slack", async (c) => {
     const rawBody = await readTextWithLimit(c.req.raw, MAX_SLACK_BODY_BYTES);
     const out = await handleSlackInteraction({

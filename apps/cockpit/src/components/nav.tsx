@@ -118,9 +118,7 @@ export function CockpitNav() {
   async function onSignOut() {
     try {
       await cockpitApi.signOut();
-    } catch {
-      // ignore sign-out transport errors and return to /sign-in
-    }
+    } catch {}
     setUserLabel(null);
     setUserEmail(null);
     setOrgs([]);
