@@ -8,11 +8,6 @@ export interface OrgSummary {
 export const ORG_STORAGE_KEY = "al_selected_org_id";
 export const ORG_CHANGE_EVENT = "al:org-change";
 
-/**
- * Resolves the active organization strictly from the caller's authorized `orgs` list.
- * Precedence: valid URL `?org=` (matching org id or slug) -> valid stored org id -> first org.
- * Unknown or foreign org identifiers are rejected cleanly.
- */
 export function resolveSelectedOrgId(
   orgs: readonly OrgSummary[],
   opts: { readonly queryOrg?: string | null; readonly storedOrg?: string | null } = {},
@@ -31,10 +26,6 @@ export function resolveSelectedOrgId(
   return orgs[0]?.id ?? null;
 }
 
-/**
- * Appends or replaces the `org` query param on relative Cockpit paths while preserving
- * existing query parameters and hash fragments. Never mutates external URLs.
- */
 export function withOrgParam(href: string, orgId: string | null): string {
   if (!orgId || !href.startsWith("/") || href.startsWith("//")) return href;
   const hashIdx = href.indexOf("#");
@@ -67,9 +58,7 @@ export function writeStoredOrgId(orgId: string | null): void {
   try {
     if (orgId) window.sessionStorage.setItem(ORG_STORAGE_KEY, orgId);
     else window.sessionStorage.removeItem(ORG_STORAGE_KEY);
-  } catch {
-    // ignore storage restriction errors
-  }
+  } catch {}
 }
 
 export function notifyOrgChanged(orgId: string): void {

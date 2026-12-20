@@ -1,8 +1,8 @@
 # @archwayai/action-ledger
 
-5-line hook-in governance SDK, Vercel AI SDK / `eve` tool wrapper, strictly agent-safe stateless MCP server, and `action-ledger` CLI for **Archway Action Ledger** (Apache-2.0).
+Hook-in governance SDK, Vercel AI SDK tool wrapper, agent-safe stdio MCP server, and `action-ledger` CLI for Archway Action Ledger (Apache-2.0).
 
-## 5-Line Hook-In Governance
+## Governed execution
 
 ```ts
 import { createActionLedger } from "@archwayai/action-ledger";
@@ -23,7 +23,7 @@ const out = await ledger.govern(
 );
 ```
 
-## Vercel AI SDK / `eve` Agents
+## Vercel AI SDK and `eve` agents
 
 ```ts
 import { governedTool } from "@archwayai/action-ledger/ai-sdk";
@@ -38,10 +38,9 @@ const refundTool = governedTool(rawRefundTool, {
 });
 ```
 
-## Observe-First Hooks (`wrap`, `record`, `outcome`, `feedback`)
+## Observe-first hooks
 
 ```ts
-// 1-line observe-first wrapper (fail-open by default; never mints a warrant)
 const sendReply = ledger.wrap(rawSendReply, {
   action: "gorgias.reply.send",
   mode: "observe",
@@ -49,22 +48,16 @@ const sendReply = ledger.wrap(rawSendReply, {
   rationale: () => "Sent SLA update",
 });
 
-// Attach delayed real-world outcomes & pull recent human coaching
 await ledger.outcome(actionId, { status: "positive", summary: "Customer rated 5/5" });
 const guidanceMarkdown = await ledger.getGuidanceMarkdown({ action: "gorgias.", limit: 5 });
 ```
 
-## CLI Agent Hooks, Offline Verification & Stdio MCP Server
+## CLI hooks, offline verification, and stdio MCP
 
 ```bash
-# Install Claude Code or Codex hooks (prints JSON snippet; add --write to merge)
 npx @archwayai/action-ledger hook install claude-code
-
-# Verify a receipt bundle completely offline
 npx @archwayai/action-ledger verify-receipt receipts.json
-
-# Start the agent-safe JSON-RPC 2.0 MCP server over stdio (7 agent-safe tools)
 ACTION_LEDGER_URL=http://localhost:4100 ACTION_LEDGER_API_KEY=al_live_... npx @archwayai/action-ledger mcp
 ```
 
-Also re-exports `verifyWarrantToken`, `verifyReceiptChain`, `verifyReceiptRecord`, and `canonicalDigest` directly from `@archwayai/action-ledger`.
+This package re-exports `verifyWarrantToken`, `verifyReceiptChain`, `verifyReceiptRecord`, and `canonicalDigest` from `@archwayai/action-ledger-core`.

@@ -48,6 +48,12 @@ export interface HooksServiceDeps {
       readonly nowTs: Date;
     },
   ) => Promise<EvalContext>;
+  readonly acquireOrgLedgerAndSpendLockTx: (client: pg.PoolClient, orgId: string) => Promise<void>;
+  readonly acquireIdempotencyLockTx: (
+    client: pg.PoolClient,
+    orgId: string,
+    idempotencyKey: string,
+  ) => Promise<void>;
   readonly appendReceiptTx: (
     client: pg.PoolClient,
     params: {
@@ -59,7 +65,7 @@ export interface HooksServiceDeps {
       payloadSha256: string | null;
       subjectRef: string | null;
       body: Record<string, unknown>;
-      lockAlreadyHeld?: boolean;
+      orgLedgerLockHeld?: boolean;
     },
   ) => Promise<ReceiptRecord>;
   readonly requireMember: (
@@ -79,7 +85,6 @@ function receiptTraceRef(trace: TraceRef | undefined | null): Record<string, str
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Computes per-(agent, action) autonomy ladder summaries inside an existing org transaction. */
 async function computeAutonomyRollupTx(
   client: pg.PoolClient,
   orgId: string,
@@ -189,9 +194,7 @@ export function createHooksService(deps: HooksServiceDeps) {
 
     const result = await withOrgTx(deps.pool, agent.orgId, async (client) => {
       if (opts.idempotencyKey) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-          `al_idem:${agent.orgId}:${opts.idempotencyKey}`,
-        ]);
+        await deps.acquireIdempotencyLockTx(client, agent.orgId, opts.idempotencyKey);
         const existing = await client.query<ActionRow>(
           `SELECT * FROM al_actions WHERE org_id = $1 AND idempotency_key = $2 FOR UPDATE`,
           [agent.orgId, opts.idempotencyKey],
@@ -220,9 +223,7 @@ export function createHooksService(deps: HooksServiceDeps) {
 
       const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
       if (hasPositiveAmount) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-          `al_receipts:${agent.orgId}`,
-        ]);
+        await deps.acquireOrgLedgerAndSpendLockTx(client, agent.orgId);
       }
 
       const ts = deps.now();
@@ -320,7 +321,7 @@ export function createHooksService(deps: HooksServiceDeps) {
         actorId: agent.agentId,
         payloadSha256,
         subjectRef,
-        ...(hasPositiveAmount ? { lockAlreadyHeld: true } : {}),
+        ...(hasPositiveAmount ? { orgLedgerLockHeld: true } : {}),
         body: {
           action: input.action,
           risk: evaluation.effectiveRisk,

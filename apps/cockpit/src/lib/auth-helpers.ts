@@ -5,10 +5,6 @@ export function isGoogleOAuthConfigured(env: Record<string, string | undefined>)
   return hasServerCreds || env["NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED"]?.trim() === "1";
 }
 
-/**
- * Validates that an OAuth authorization redirect URL is either HTTPS or same-origin HTTP (local dev).
- * Rejects `javascript:`, `data:`, and untrusted plaintext HTTP URLs.
- */
 export function isSafeOAuthRedirectUrl(raw: unknown, currentOrigin: string): raw is string {
   if (typeof raw !== "string" || raw.trim().length === 0) return false;
   try {

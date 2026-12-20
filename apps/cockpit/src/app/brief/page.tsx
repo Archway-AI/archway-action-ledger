@@ -13,9 +13,6 @@ import {
   writeStoredOrgId,
 } from "../../lib/org-selection";
 
-/**
- * Strictly read-only Executive Awareness & Autonomy Brief: zero approval buttons by design.
- */
 export default function BriefPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
   const [brief, setBrief] = useState<BriefResponse | null>(null);

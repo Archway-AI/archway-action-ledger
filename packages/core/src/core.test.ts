@@ -6,12 +6,14 @@ import {
   DIGEST_DOMAINS,
   GENESIS_PREV_HASH,
   PolicyDocumentSchema,
+  RECEIPT_ENVELOPE_FIELDS,
   RecordActionInputSchema,
   RecordFeedbackInputSchema,
   UpdateOutcomeInputSchema,
   buildReceipt,
   canonicalDigest,
   canonicalize,
+  computeReceiptHash,
   deriveSubjectPepper,
   evaluateAutonomyTransition,
   evaluatePolicy,
@@ -86,7 +88,6 @@ describe("@archwayai/action-ledger-core", () => {
       ],
     };
 
-    // Exact match non-money auto
     expect(
       evaluatePolicy({
         action: "gorgias.note.add",
@@ -98,7 +99,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).decision,
     ).toBe("auto");
 
-    // Unmatched action fails closed to require_approval
     expect(
       evaluatePolicy({
         action: "unknown.mutation",
@@ -110,7 +110,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).decision,
     ).toBe("require_approval");
 
-    // Critical risk floor overrides auto
     expect(
       evaluatePolicy({
         action: "gorgias.note.add",
@@ -122,7 +121,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).decision,
     ).toBe("require_approval");
 
-    // Money within caps auto-allows; over per-action or daily cap requires approval; uncapped requires approval
     expect(
       evaluatePolicy({
         action: "shopify.refund.create",
@@ -171,7 +169,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).reason,
     ).toBe("money_requires_explicit_caps");
 
-    // Omitting amountCents on a capped money rule fails closed to require_approval
     expect(
       evaluatePolicy({
         action: "shopify.refund.create",
@@ -183,7 +180,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).reason,
     ).toBe("amount_required_for_capped_rule");
 
-    // Duplicate rule patterns are rejected by schema AND tie-break strictly toward deny/require_approval
     expect(
       PolicyDocumentSchema.safeParse({
         version: 1,
@@ -210,7 +206,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).decision,
     ).toBe("deny");
 
-    // Caller-forced requireApproval tightens auto -> require_approval (never loosens deny)
     expect(
       evaluatePolicy({
         action: "gorgias.note.add",
@@ -235,7 +230,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).decision,
     ).toBe("deny");
 
-    // Kill switch overrides everything
     const killed = evaluatePolicy({
       action: "gorgias.note.add",
       risk: "low",
@@ -274,7 +268,6 @@ describe("@archwayai/action-ledger-core", () => {
     });
     expect(ok.ok).toBe(true);
 
-    // Empty-string expected bindings fail closed (never skipped via falsiness)
     expect(
       verifyWarrantToken(token, secret, {
         now: new Date("2026-12-12T10:05:00.000Z"),
@@ -288,18 +281,15 @@ describe("@archwayai/action-ledger-core", () => {
       }),
     ).toEqual({ ok: false, reason: "agent_id_mismatch" });
 
-    // Expired
     expect(
       verifyWarrantToken(token, secret, { now: new Date("2026-12-12T10:16:00.000Z") }),
     ).toEqual({ ok: false, reason: "warrant_expired" });
 
-    // Tampered signature
     expect(verifyWarrantToken(`${token.slice(0, -1)}X`, secret)).toEqual({
       ok: false,
       reason: "invalid_signature",
     });
 
-    // Wrong payload digest
     expect(
       verifyWarrantToken(token, secret, {
         now: new Date("2026-12-12T10:05:00.000Z"),
@@ -345,20 +335,36 @@ describe("@archwayai/action-ledger-core", () => {
     expect(verified.headSeq).toBe(2);
     expect(verified.headHash).toBe(r2.hash);
 
-    // Tamper body of r1
     const tampered = [{ ...r1, body: { action: "gorgias.refund" } }, r2];
     const bad = verifyReceiptChain(tampered);
     expect(bad.ok).toBe(false);
     expect(bad.errors.some((e) => e.reason === "body_digest_mismatch")).toBe(true);
 
-    // Tamper receipt id (committed inside envelope hash)
     expect(verifyReceiptRecord({ ...r1, id: newId("receipt") }).ok).toBe(false);
     expect(verifyReceiptRecord(r1).ok).toBe(true);
 
-    // Drop r1 (sequence gap)
     const gap = verifyReceiptChain([r2]);
     expect(gap.ok).toBe(false);
     expect(gap.errors.some((e) => e.reason === "seq_gap:expected_1")).toBe(true);
+
+    const envelopeFields: Omit<ReceiptRecord, "body" | "hash"> = {
+      id: r2.id,
+      orgId: r2.orgId,
+      seq: r2.seq,
+      verb: r2.verb,
+      actionId: 'act_quote"\\_\u00e9',
+      actorType: r2.actorType,
+      actorId: "agt_unicode_\u2603",
+      payloadSha256: null,
+      subjectRef: null,
+      bodyDigest: r2.bodyDigest,
+      createdAt: r2.createdAt,
+      prevHash: r2.prevHash,
+    };
+    expect([...RECEIPT_ENVELOPE_FIELDS]).toEqual(Object.keys(envelopeFields).sort());
+    expect(computeReceiptHash(envelopeFields)).toBe(
+      canonicalDigest(DIGEST_DOMAINS.receiptEnvelope, envelopeFields),
+    );
   });
 
   it("evaluates autonomy ladder graduation and auto-demotion rules", () => {
@@ -437,7 +443,6 @@ describe("@archwayai/action-ledger-core", () => {
     expect(rec.risk).toBe("standard");
     expect(rec.trace?.provider).toBe("eve");
 
-    // Reject javascript: URLs in trace pointers
     expect(
       RecordActionInputSchema.safeParse({
         action: "gorgias.reply.send",
@@ -447,7 +452,6 @@ describe("@archwayai/action-ledger-core", () => {
       }).success,
     ).toBe(false);
 
-    // Feedback reasonCode & note are strictly optional (1-click frictionless coaching)
     expect(RecordFeedbackInputSchema.safeParse({ signal: "reinforce" }).success).toBe(true);
     expect(RecordFeedbackInputSchema.safeParse({ signal: "correct" }).success).toBe(true);
     expect(

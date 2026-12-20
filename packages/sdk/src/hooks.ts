@@ -6,16 +6,6 @@ import {
 } from "@archwayai/action-ledger-core";
 import type { ActionLedgerClient } from "./client.ts";
 
-/**
- * Agent CLI hook runtime (`action-ledger hook pre|post|context|install`).
- *
- * Bridges Claude Code, Codex, and generic stdin-JSON tool hooks cleanly into Action Ledger:
- * - Filters out noisy read-only inspection tools by default (keeping the Decision Inbox high-signal).
- * - `pre` evaluates policy fail-closed (exit 0 allow, exit 2 block with refusal/approval URL).
- * - `post` records consequential actions with rationale, trace pointer, and outcome in 1 call.
- * - `context` fetches concise passive Markdown guidance (K = 1..5) for `SessionStart`.
- */
-
 export const DEFAULT_IGNORED_HOOK_TOOLS = new Set([
   "Read",
   "Glob",
@@ -201,22 +191,10 @@ export interface HookResult {
   readonly stderr: string;
 }
 
-/** Pre-tool hook: evaluates policy fail-closed. Exit 0 = allow, exit 2 = block with guidance. */
-export async function runHookPre(
-  ledger: ActionLedgerClient,
-  rawStdin: string,
-  opts: {
-    readonly harness?: HookHarness;
-    readonly includeReadOnly?: boolean;
-    /** When true, creates a real pending approval card in Action Ledger on `require_approval`. */
-    readonly enforce?: boolean;
-  } = {},
-): Promise<HookResult> {
-  const evt = parseHookPayload(rawStdin, opts);
-  if (evt.ignored) {
-    return { exitCode: 0, stdout: "", stderr: "" };
-  }
-  const spec = {
+export type PreHookMode = "advisory" | "enforce";
+
+function buildPreHookSpec(evt: NormalizedHookEvent) {
+  return {
     action: evt.action,
     target: evt.target,
     input: evt.input,
@@ -226,27 +204,36 @@ export async function runHookPre(
     ...(evt.runId ? { runId: evt.runId } : {}),
     ...(evt.trace ? { trace: evt.trace } : {}),
   };
-  if (opts.enforce) {
-    const proposed = await ledger.propose(spec);
-    if (proposed.action.status === "approved") {
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          allow: true,
-          actionId: proposed.action.id,
-          receiptHash: proposed.receipt.hash,
-        }),
-        stderr: "",
-      };
-    }
-    const reason =
-      proposed.action.status === "denied"
-        ? `Blocked by Action Ledger policy/kill-switch (${proposed.action.policyReason}).`
-        : `Human approval required before running ${evt.action}. Approve at: ${proposed.action.approvalUrl}`;
-    return { exitCode: 2, stdout: "", stderr: reason };
-  }
+}
 
-  const preview = await ledger.preview(spec);
+async function runEnforcingPreHook(
+  ledger: ActionLedgerClient,
+  evt: NormalizedHookEvent,
+): Promise<HookResult> {
+  const proposed = await ledger.propose(buildPreHookSpec(evt));
+  if (proposed.action.status === "approved") {
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        allow: true,
+        actionId: proposed.action.id,
+        receiptHash: proposed.receipt.hash,
+      }),
+      stderr: "",
+    };
+  }
+  const reason =
+    proposed.action.status === "denied"
+      ? `Blocked by Action Ledger policy/kill-switch (${proposed.action.policyReason}).`
+      : `Human approval required before running ${evt.action}. Approve at: ${proposed.action.approvalUrl}`;
+  return { exitCode: 2, stdout: "", stderr: reason };
+}
+
+async function runAdvisoryPreHook(
+  ledger: ActionLedgerClient,
+  evt: NormalizedHookEvent,
+): Promise<HookResult> {
+  const preview = await ledger.preview(buildPreHookSpec(evt));
   if (preview.evaluation.decision === "auto") {
     return { exitCode: 0, stdout: "", stderr: "" };
   }
@@ -262,6 +249,32 @@ export async function runHookPre(
     stdout: "",
     stderr: `Blocked by Action Ledger (${preview.evaluation.decision}: ${preview.evaluation.reason}) for ${evt.action}. Re-run with --enforce or approve in Action Ledger.`,
   };
+}
+
+/**
+ * Pre-tool hook. In `"advisory"` mode (default), previews policy without side effects and blocks
+ * explicit `deny`, active kill switches, and non-wildcard `require_approval` rules while allowing
+ * unmatched or wildcard tools (`exitCode: 0`). In `"enforce"` mode (`mode: "enforce"` or
+ * `enforce: true`), calls `propose` fail-closed and blocks (`exitCode: 2`) with an `approvalUrl`
+ * whenever approval is required.
+ */
+export async function runHookPre(
+  ledger: ActionLedgerClient,
+  rawStdin: string,
+  opts: {
+    readonly harness?: HookHarness;
+    readonly includeReadOnly?: boolean;
+    readonly mode?: PreHookMode;
+    /** Shorthand for `mode: "enforce"`. */
+    readonly enforce?: boolean;
+  } = {},
+): Promise<HookResult> {
+  const evt = parseHookPayload(rawStdin, opts);
+  if (evt.ignored) {
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+  const mode: PreHookMode = opts.mode ?? (opts.enforce ? "enforce" : "advisory");
+  return mode === "enforce" ? runEnforcingPreHook(ledger, evt) : runAdvisoryPreHook(ledger, evt);
 }
 
 /** Post-tool hook: logs consequential actions/decisions with why, trace, and outcome in 1 call. */

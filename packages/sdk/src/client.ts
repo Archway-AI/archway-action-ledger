@@ -118,21 +118,8 @@ export class ActionLedgerRefusalError extends Error {
   }
 }
 
-export class ApprovalPendingError extends Error {
-  readonly actionId: string;
-  readonly approvalUrl: string;
-  readonly action: ActionSnapshot;
-  constructor(action: ActionSnapshot) {
-    super(`Action ${action.id} requires human approval: ${action.approvalUrl}`);
-    this.name = "ApprovalPendingError";
-    this.actionId = action.id;
-    this.approvalUrl = action.approvalUrl;
-    this.action = action;
-  }
-}
-
 export interface GovernOptions {
-  /** Wait/poll for human approval up to `waitMs` (0 = return immediately / throw ApprovalPendingError). */
+  /** Poll for human approval up to `waitForApprovalMs` ms before returning `{ status: "pending_approval" }` (`0` returns immediately). */
   readonly waitForApprovalMs?: number;
   readonly pollIntervalMs?: number;
   readonly idempotencyKey?: string;
@@ -461,7 +448,6 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       });
     }
 
-    // Pre-flight check right before side effect (catches late kill switches)
     const isFreshAuto =
       !proposed.replayed &&
       proposed.action.status === "approved" &&
@@ -523,9 +509,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
           errorCode,
           summary: err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400),
         });
-      } catch {
-        // Preserve the original provider error; uncompleted warrant auto-transitions to outcome_unknown on expiry.
-      }
+      } catch {}
       throw err;
     }
 
@@ -635,9 +619,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
               },
               idemKey,
             );
-          } catch {
-            // preserve original business error
-          }
+          } catch {}
           throw err;
         }
       }

@@ -1,12 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
 
-/**
- * RFC 8785 (JCS) canonical JSON serialization & domain-separated SHA-256 digesting.
- *
- * One-way door: changing serialization or domain formatting invalidates stored digests.
- * Rejects non-JSON values, lone UTF-16 surrogates, unsafe integers, cycles, and oversize inputs.
- */
-
 export const CANONICAL_MAX_DEPTH = 64;
 export const CANONICAL_MAX_VALUES = 100_000;
 export const CANONICAL_MAX_BYTES = 16 * 1024 * 1024;

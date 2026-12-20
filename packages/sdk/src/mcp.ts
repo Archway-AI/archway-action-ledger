@@ -8,21 +8,6 @@ import {
 } from "@archwayai/action-ledger-core";
 import type { ActionLedgerClient } from "./client.ts";
 
-/**
- * Stateless MCP JSON-RPC 2.0 handler for Archway Action Ledger (supports 2024-11-05 & 2025-06-18+).
- *
- * Exposes strictly agent-safe tools:
- * - `action_ledger_propose`
- * - `action_ledger_record`
- * - `action_ledger_status`
- * - `action_ledger_complete`
- * - `action_ledger_outcome`
- * - `action_ledger_feedback` (read-only human direction/reinforcement context)
- * - `action_ledger_receipts`
- *
- * Hard invariant: agents NEVER receive an approve/decide/write-feedback tool over MCP.
- */
-
 export const MCP_TOOLS = [
   {
     name: "action_ledger_propose",

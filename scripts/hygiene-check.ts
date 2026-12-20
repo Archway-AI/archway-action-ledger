@@ -36,6 +36,12 @@ const GIT_SSH_RE = /git\+ssh:\/\//;
 const CGNAT_IP_RE = /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/;
 const ACTION_USES_RE = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm;
 const PINNED_SHA_RE = /@[0-9a-f]{40}$/;
+const CREATE_AL_TABLE_RE =
+  /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(al_[a-z0-9_]+)\s*\(([\s\S]*?)\)\s*;/gi;
+const DIRECT_FORCE_RLS_RE =
+  /ALTER\s+TABLE\s+(al_[a-z0-9_]+)\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\s*;/gi;
+const LOOP_FORCE_RLS_ARRAY_RE =
+  /SELECT\s+unnest\s*\(\s*ARRAY\s*\[([\s\S]*?)\]\s*\)[\s\S]*?FORCE\s+ROW\s+LEVEL\s+SECURITY/gi;
 
 function checkCheckoutSteps(rel: string, content: string): string[] {
   const lines = content.split(/\r?\n/);
@@ -151,6 +157,38 @@ for (const pkg of ["packages/core", "packages/server", "packages/sdk", "apps/coc
     if (!mcpSource.includes(`version: "${rootPkg.version}"`)) {
       failures.push(`packages/sdk/src/mcp.ts serverInfo.version !== ${rootPkg.version}`);
     }
+  }
+}
+
+const migrationFiles = files.filter(
+  (rel) => rel.startsWith("packages/server/src/db/migrations/") && rel.endsWith(".sql"),
+);
+const tenantTables = new Map<string, string>();
+const forcedRlsTables = new Set<string>();
+for (const rel of migrationFiles) {
+  const sql = readFileSync(resolve(root, rel), "utf8");
+  for (const match of sql.matchAll(CREATE_AL_TABLE_RE)) {
+    const table = match[1]!;
+    const body = match[2] ?? "";
+    if (/\borg_id\b/i.test(body)) {
+      tenantTables.set(table, rel);
+    }
+  }
+  for (const match of sql.matchAll(DIRECT_FORCE_RLS_RE)) {
+    forcedRlsTables.add(match[1]!);
+  }
+  for (const match of sql.matchAll(LOOP_FORCE_RLS_ARRAY_RE)) {
+    const arrayText = match[1] ?? "";
+    for (const item of arrayText.matchAll(/'(al_[a-z0-9_]+)'/gi)) {
+      forcedRlsTables.add(item[1]!);
+    }
+  }
+}
+for (const [table, rel] of tenantTables) {
+  if (!forcedRlsTables.has(table)) {
+    failures.push(
+      `${rel}: tenant table '${table}' defines org_id without FORCE ROW LEVEL SECURITY; add ALTER TABLE ${table} ENABLE/FORCE ROW LEVEL SECURITY and a tenant_isolation policy keyed on current_setting('app.org_id', true)`,
+    );
   }
 }
 

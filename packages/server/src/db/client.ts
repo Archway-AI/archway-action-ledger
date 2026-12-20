@@ -19,9 +19,7 @@ function resolveMigrationFile(fileName: (typeof MIGRATION_FILES)[number]): strin
   for (const path of candidates) {
     try {
       return readFileSync(path, "utf8");
-    } catch {
-      // try next candidate
-    }
+    } catch {}
   }
   throw new Error(`Could not locate ${fileName} (tried: ${candidates.join(", ")})`);
 }
@@ -87,9 +85,7 @@ export async function withOrgTx<T>(
   } catch (err) {
     try {
       await client.query("ROLLBACK");
-    } catch {
-      // ignore secondary rollback error
-    }
+    } catch {}
     throw err;
   } finally {
     client.release();

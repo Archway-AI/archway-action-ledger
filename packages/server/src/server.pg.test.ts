@@ -83,7 +83,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
     beforeAll(async () => {
       assertDisposableTestDatabase(TEST_DATABASE_URL!);
       await runMigrations(pool);
-      // Clean slate for test tables; disable truncate trigger ONLY during test-harness reset.
       await pool.query(`ALTER TABLE al_receipts DISABLE TRIGGER trg_al_receipts_no_truncate`);
       await pool.query(
         `TRUNCATE al_feedback, al_decisions, al_warrants, al_actions, al_kill_switches, al_policies, al_api_keys, al_members, al_orgs, "session", "account", "verification", "user" CASCADE`,
@@ -127,7 +126,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
     });
 
     it("enforces full propose -> human approve -> single-use warrant -> receipt chain + anti-self-approve", async () => {
-      // 1. Agent proposes Gorgias note (requires approval)
       const proposeRes = await app.request("/v1/actions", {
         method: "POST",
         headers: {
@@ -150,7 +148,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(proposed.action.status).toBe("pending_approval");
       expect(proposed.action.subjectRef).toMatch(/^subj_[0-9a-f]{32}$/);
 
-      // 2. Idempotent replay with same key & payload returns exact same action
       const replayRes = await app.request("/v1/actions", {
         method: "POST",
         headers: {
@@ -171,7 +168,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         proposed.action.id,
       );
 
-      // 3. Agent physically CANNOT approve its own action
       const selfVote = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
         {
@@ -186,7 +182,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(selfVote.status).toBe(403);
       expect(((await selfVote.json()) as { code: string }).code).toBe("agent_not_allowed");
 
-      // 3b. CSRF protection refuses missing Origin, cross-site Sec-Fetch-Site, and non-JSON Content-Type
       const noOrigin = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
         {
@@ -218,7 +213,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(textPlainCsrf.status).toBe(415);
 
-      // 4. Human trying to approve a tampered digest is refused
       const badDigest = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
         {
@@ -233,7 +227,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(badDigest.status).toBe(409);
 
-      // 5. Human approves exact digest in Cockpit
       const approveRes = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${proposed.action.id}/decide`,
         {
@@ -252,7 +245,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(approveRes.status).toBe(200);
       expect(slackUpdates.length).toBeGreaterThanOrEqual(1);
 
-      // 6. Agent polls GET /v1/actions/:id and receives signed single-use warrant
       const pollRes = await app.request(`/v1/actions/${proposed.action.id}`, {
         headers: { authorization: `Bearer ${orgA.apiKey}` },
       });
@@ -261,7 +253,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(polled.action.status).toBe("approved");
       expect(polled.warrant).toMatch(/^war_v1\./);
 
-      // 7. Pre-flight verify passes
       const preflight = await app.request("/v1/warrants/verify", {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -269,7 +260,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(preflight.status).toBe(200);
 
-      // 8. Complete consumes warrant once and writes receipt
       const completeRes = await app.request(`/v1/actions/${proposed.action.id}/complete`, {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -281,7 +271,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(completeRes.status).toBe(200);
 
-      // 9. Single-use enforcement: second complete with same warrant is refused 409
       const replayComplete = await app.request(`/v1/actions/${proposed.action.id}/complete`, {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -292,7 +281,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         "warrant_already_consumed",
       );
 
-      // 10. Offline receipt chain verifies with zero raw customer email PII
       const receiptsRes = await app.request("/v1/receipts", {
         headers: { authorization: `Bearer ${orgA.apiKey}` },
       });
@@ -318,7 +306,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       const { action } = (await pRes.json()) as { action: { id: string; payloadSha256: string } };
 
-      // Unlinked user in Slack channel is refused 403
       const unlinked = signSlackPayload(SLACK_SECRET, {
         type: "block_actions",
         user: { id: "U_RANDOM_MEMBER" },
@@ -344,7 +331,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(denied.status).toBe(403);
 
-      // Wrong Slack workspace (team.id) is refused 403 even for linked user ID
       const wrongTeam = signSlackPayload(SLACK_SECRET, {
         type: "block_actions",
         team: { id: "T_ATTACKER_WORKSPACE" },
@@ -371,7 +357,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(wrongTeamRes.status).toBe(403);
 
-      // Linked owner in matching workspace approves via Slack Model D button
       const linked = signSlackPayload(SLACK_SECRET, {
         type: "block_actions",
         team: { id: "T_ACME_01" },
@@ -402,7 +387,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
     });
 
     it("enforces kill switch, daily spend caps, outcome_unknown reconciliation, two-org isolation, and append-only DB trigger", async () => {
-      // Concurrent daily spend cap race: 2 simultaneous $45 refunds against $80 cap -> strictly 1 auto (200) and 1 pending (202)
       const [r1, r2] = await Promise.all([
         app.request("/v1/actions", {
           method: "POST",
@@ -445,7 +429,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         warrant: string;
       };
 
-      // Engage org kill switch -> blocks already-approved warrant pre-flight, completion, replay warrant, AND new auto actions!
       const swRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches`, {
         method: "POST",
         headers: {
@@ -465,7 +448,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(blockedWarrant.status).toBe(409);
 
-      // Idempotent replay while kill switch is active must NOT re-issue the warrant
       const replayKilled = await app.request("/v1/actions", {
         method: "POST",
         headers: {
@@ -483,7 +465,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(((await replayKilled.json()) as { warrant?: string }).warrant).toBeUndefined();
 
-      // Complete while kill switch is active is also blocked 409
       const blockedComplete = await app.request(`/v1/actions/${autoAction.id}/complete`, {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -502,14 +483,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(blockedPropose.status).toBe(403);
 
-      // Release kill switch
       const relRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches/${switchId}`, {
         method: "DELETE",
         headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
       });
       expect(relRes.status).toBe(200);
 
-      // Report unknown outcome -> human reconciles
       const unkRes = await app.request(`/v1/actions/${autoAction.id}/complete`, {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -551,7 +530,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(persistedNote.rows[0]?.reconciliation_note).toBe("Verified in Stripe");
 
-      // Two-organization isolation: Org B cannot read Org A's actions, receipts, or controls
       expect(
         (
           await app.request(`/v1/actions/${autoAction.id}`, {
@@ -568,7 +546,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
           .status,
       ).toBe(404);
 
-      // Database-level FAIL-CLOSED RLS verified as a non-superuser role (both unset app.org_id AND cross-org)
       await pool.query(`
         DO $$
         BEGIN
@@ -583,10 +560,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
       try {
         await rlsClient.query("BEGIN");
         await rlsClient.query("SET LOCAL ROLE al_rls_tester");
-        // Unset app.org_id must return ZERO rows (strictly fail-closed)
         const unsetRows = await rlsClient.query(`SELECT id FROM al_actions`);
         expect(unsetRows.rows).toHaveLength(0);
-        // Setting app.org_id to Org B must never reveal Org A
         await rlsClient.query("SELECT set_config('app.org_id', $1, true)", [orgB.orgId]);
         const leakedActions = await rlsClient.query(`SELECT id FROM al_actions WHERE org_id = $1`, [
           orgA.orgId,
@@ -602,21 +577,18 @@ describe.skipIf(!TEST_DATABASE_URL)(
         rlsClient.release();
       }
 
-      // Database-level append-only triggers refuse UPDATE, DELETE, and TRUNCATE on al_receipts
       await expect(pool.query(`UPDATE al_receipts SET verb = 'tampered'`)).rejects.toThrow(
         /append-only/,
       );
       await expect(pool.query(`DELETE FROM al_receipts`)).rejects.toThrow(/append-only/);
       await expect(pool.query(`TRUNCATE al_receipts`)).rejects.toThrow(/append-only/);
 
-      // Final chain check for Org A is 100% valid
       const chain = await service.verifyOrgReceipts(orgA.orgId);
       expect(chain.ok).toBe(true);
       expect(chain.count).toBeGreaterThanOrEqual(10);
     }, 30_000);
 
     it("enforces multi-agent warrant/kill-switch isolation, API key scopes, and 400 on invalid canonical payloads", async () => {
-      // Mint a second agent key in Org A
       const keyRes = await app.request(`/v1/orgs/${orgA.orgId}/api-keys`, {
         method: "POST",
         headers: {
@@ -629,7 +601,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(keyRes.status).toBe(201);
       const agentB = (await keyRes.json()) as { id: string; rawKey: string };
 
-      // Agent A proposes an auto-allowed action
       const pRes = await app.request("/v1/actions", {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -645,14 +616,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
         warrant: string;
       };
 
-      // Agent B in the SAME org cannot harvest Agent A's warrant via GET /v1/actions/:id
       const peekB = await app.request(`/v1/actions/${action.id}`, {
         headers: { authorization: `Bearer ${agentB.rawKey}` },
       });
       expect(peekB.status).toBe(200);
       expect(((await peekB.json()) as { warrant?: string }).warrant).toBeUndefined();
 
-      // Agent B cannot complete Agent A's action (403 agent_mismatch)
       const stealComplete = await app.request(`/v1/actions/${action.id}/complete`, {
         method: "POST",
         headers: { authorization: `Bearer ${agentB.rawKey}`, "content-type": "application/json" },
@@ -661,7 +630,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(stealComplete.status).toBe(403);
       expect(((await stealComplete.json()) as { code: string }).code).toBe("agent_mismatch");
 
-      // Agent-scoped kill switch on Agent A blocks pre-flight verify even when called by Agent B (proxy scenario)
       const swRes = await app.request(`/v1/orgs/${orgA.orgId}/kill-switches`, {
         method: "POST",
         headers: {
@@ -682,7 +650,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(proxyCheck.status).toBe(409);
       expect(((await proxyCheck.json()) as { code: string }).code).toBe("kill_switch_active");
 
-      // Release Agent A switch
       expect(
         (
           await app.request(`/v1/orgs/${orgA.orgId}/kill-switches/${swId}`, {
@@ -692,7 +659,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ).status,
       ).toBe(200);
 
-      // Restrict Agent B's key to receipts:read only -> POST /v1/actions must return 403 insufficient_scope
       await pool.query(
         `UPDATE al_api_keys SET scopes = ARRAY['receipts:read']::TEXT[] WHERE id = $1`,
         [agentB.id],
@@ -716,7 +682,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ).status,
       ).toBe(200);
 
-      // Invalid canonical payload (lone surrogate) returns 400 invalid_canonical_payload (retryable: false), never 500
       const badCanonical = await app.request("/v1/actions", {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -727,7 +692,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(badJson.code).toBe("invalid_canonical_payload");
       expect(badJson.retryable).toBe(false);
 
-      // Side-effect-free dryRun preview + camelCase action name + caller-forced requireApproval
       const beforeCount = (await service.verifyOrgReceipts(orgA.orgId)).count;
       const previewRes = await app.request("/v1/actions?dryRun=true", {
         method: "POST",
@@ -749,10 +713,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
         decision: "require_approval",
         reason: "caller_required_approval",
       });
-      // Confirm preview wrote ZERO receipts
       expect((await service.verifyOrgReceipts(orgA.orgId)).count).toBe(beforeCount);
 
-      // CamelCase action name accepted cleanly
       const camelRes = await app.request("/v1/actions", {
         method: "POST",
         headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
@@ -767,7 +729,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         action: { id: string; payloadSha256: string };
       };
 
-      // Deep-link single-action lookup for Cockpit (?org=...&action=...)
       const deepLinkRes = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${camelJson.action.id}`,
         { headers: { cookie: orgA.cookie } },
@@ -776,7 +737,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const deepLinkJson = (await deepLinkRes.json()) as { action: { id: string } };
       expect(deepLinkJson.action.id).toBe(camelJson.action.id);
 
-      // Receipt pagination via afterSeq + limit
       const pageRes = await app.request("/v1/receipts?afterSeq=1&limit=2", {
         headers: { authorization: `Bearer ${orgA.apiKey}` },
       });
@@ -789,7 +749,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(pageJson.receipts[0]!.seq).toBe(2);
       expect(pageJson.verification.ok).toBe(true);
 
-      // Slack Model D fails closed if channel.id is omitted on a Slack-posted card
       const missingChanSlack = signSlackPayload(SLACK_SECRET, {
         type: "block_actions",
         team: { id: "T_ACME_01" },
@@ -820,7 +779,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         "slack_channel_mismatch",
       );
 
-      // Revoking Agent B's key immediately rejects future requests with 401 and writes api_key.revoked receipt
       const revokeRes = await app.request(`/v1/orgs/${orgA.orgId}/api-keys/${agentB.id}`, {
         method: "DELETE",
         headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
@@ -831,7 +789,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(afterRevoke.status).toBe(401);
 
-      // SSE feed returns text/event-stream, clean CORS credentials, zero duplicate Vary, and cleans up listener on reader.cancel()
       const listenersBefore = service.events.listenerCount(orgA.orgId);
       const sseRes = await app.request(`/v1/orgs/${orgA.orgId}/events`, {
         headers: { cookie: orgA.cookie, origin: COCKPIT_ORIGIN },
@@ -845,7 +802,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       await sseRes.body?.cancel();
       expect(service.events.listenerCount(orgA.orgId)).toBe(listenersBefore);
 
-      // Org A chain remains 100% valid including api_key.created + api_key.revoked
       const finalChain = await service.verifyOrgReceipts(orgA.orgId);
       expect(finalChain.ok).toBe(true);
     }, 30_000);
@@ -854,10 +810,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const neonOwnerRole = "al_neon_owner_test";
       const neonOwnerPass = "al-neon-owner-test-pass-1234";
       const appRole = "al_app_runtime";
-      // Deliberately includes `$do$` and quotes to prove zero dollar-quote SQLi breakout
       const appPass = "al$do$app'runtime-test-pass-2026!";
 
-      // 0. Create simulated Neon non-superuser owner role (NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS)
       await pool.query(`
         DO $$
         BEGIN
@@ -870,7 +824,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       `);
       const dbNameRes = await pool.query<{ db: string }>(`SELECT current_database() AS db`);
       await pool.query(`GRANT CONNECT ON DATABASE "${dbNameRes.rows[0]!.db}" TO ${neonOwnerRole}`);
-      // Ensure clean slate so neonOwnerRole owns creation (granting ADMIN OPTION as on Neon)
       await pool.query(`DROP OWNED BY ${appRole}`).catch(() => {});
       await pool.query(`DROP ROLE IF EXISTS ${appRole}`);
 
@@ -910,11 +863,9 @@ describe.skipIf(!TEST_DATABASE_URL)(
           await neonOwnerPool.query(stmtRes.rows[0]!.sql);
         };
 
-        // First run creates role as non-superuser Neon owner; second run proves idempotent ALTER ROLE succeeds
         await execSafeRoleDo(appRole, appPass);
         await execSafeRoleDo(appRole, appPass);
 
-        // Elevated existing role must be refused
         await expect(execSafeRoleDo(neonOwnerRole, appPass)).rejects.toThrow(
           /forbidden elevated privileges/i,
         );
@@ -978,7 +929,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
           slackSigningSecret: SLACK_SECRET,
         });
 
-        // 1. Atomic bootstrapOrg works directly under NOSUPERUSER NOBYPASSRLS
         const orgC = await runtimeService.bootstrapOrg({
           slug: "gamma-lp",
           name: "Gamma Least Priv",
@@ -991,7 +941,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         });
         expect(orgC.apiKey).toMatch(/^al_dev_/);
 
-        // 2. Human sign-in + /v1/me + secondary trustedOrigin CSRF + serverless SSE 204
         const loginRes = await runtimeApp.request("/api/auth/sign-in/email", {
           method: "POST",
           headers: { "content-type": "application/json", origin: previewOrigin },
@@ -1008,7 +957,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         const meJson = (await meRes.json()) as { orgs: Array<{ id: string }> };
         expect(meJson.orgs.some((o) => o.id === orgC.orgId)).toBe(true);
 
-        // Serverless SSE disables cleanly with 204 after auth check (and rejects cross-org with 404)
         expect(
           (
             await runtimeApp.request(`/v1/orgs/${orgC.orgId}/events`, {
@@ -1024,7 +972,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
           ).status,
         ).toBe(404);
 
-        // 3. Controls (policy update, kill-switch engage/release, API key mint/revoke) under al_app_runtime + previewOrigin
         expect(
           (
             await runtimeApp.request(`/v1/orgs/${orgC.orgId}/policy`, {
@@ -1084,7 +1031,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
           ).status,
         ).toBe(200);
 
-        // 4. Agent propose -> Slack Model D approve -> warrant verify -> complete -> receipts under al_app_runtime
         const propRes = await runtimeApp.request("/v1/actions", {
           method: "POST",
           headers: {
@@ -1163,7 +1109,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         });
         expect(compRes.status).toBe(200);
 
-        // 4b. Hook record + human feedback also work under al_app_runtime
         const lpRecRes = await runtimeApp.request("/v1/actions/record", {
           method: "POST",
           headers: {
@@ -1193,7 +1138,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         );
         expect(lpFbRes.status).toBe(201);
 
-        // 5. Cross-org read refused and direct un-scoped SQL returns 0 rows + blocks destructive DML
         expect(
           (
             await runtimeApp.request(`/v1/orgs/${orgB.orgId}/actions`, {
@@ -1230,7 +1174,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
     }, 30_000);
 
     it("supports 1-call record hooks, policy-violation flagging, delayed outcomes, human feedback, and trace-joined exports", async () => {
-      // 1. Unmanaged action records cleanly without policy setup (`agent_reported`, zero warrant)
       const recRes = await app.request("/v1/actions/record", {
         method: "POST",
         headers: {
@@ -1282,7 +1225,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(JSON.stringify(recJson.receipt.body)).not.toContain("rounding mismatch");
       expect(recJson.receipt.body["rationaleSha256"]).toMatch(/^[0-9a-f]{64}$/);
 
-      // Idempotent replay returns 200 and same action ID; mismatched payload returns 409
       const replayRes = await app.request("/v1/actions/record", {
         method: "POST",
         headers: {
@@ -1317,7 +1259,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(conflictRes.status).toBe(409);
 
-      // 2. Auto-allowed action tags `policy_auto`; bypassing explicit require_approval flags `policyViolation`
       const autoRec = await app.request("/v1/actions/record", {
         method: "POST",
         headers: {
@@ -1366,7 +1307,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ),
       ).toBe(true);
 
-      // 3. Delayed outcome update attaches real-world aftermath & receipt
       const outRes = await app.request(`/v1/actions/${recJson.action.id}/outcome`, {
         method: "POST",
         headers: {
@@ -1388,7 +1328,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(outJson.action.outcome.metrics?.["testsPassed"]).toBe(42);
       expect(outJson.receipt.verb).toBe("action.outcome_updated");
 
-      // 4. Human-only feedback enforces 403 agent_not_allowed, cross-org 404, optional reason, & PII-free receipts
       const agentFbRes = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
         {
@@ -1417,7 +1356,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(crossOrgFbRes.status).toBe(404);
 
-      // 1-click reinforce with zero reason/note
       const fb1 = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
         {
@@ -1432,7 +1370,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(fb1.status).toBe(201);
 
-      // Corrective direction with optional reason & note (raw note stays out of al_receipts)
       const fb2 = await app.request(
         `/v1/orgs/${orgA.orgId}/actions/${recJson.action.id}/feedback`,
         {
@@ -1457,7 +1394,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(fb2Json.receipt.body["noteSha256"]).toMatch(/^[0-9a-f]{64}$/);
       expect(JSON.stringify(fb2Json.receipt.body)).not.toContain("regression test");
 
-      // 5. Machine GET /v1/feedback serves JSON, Markdown guidance, and trace-joined JSONL (strictly tenant-isolated)
       const mdRes = await app.request("/v1/feedback?action=claude.*&format=markdown&limit=3", {
         headers: { authorization: `Bearer ${orgA.apiKey}` },
       });
@@ -1478,14 +1414,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(jsonlLines[0]?.runId).toBe("run_hook_01");
       expect(jsonlLines[0]?.trace?.traceId).toBe("tr_abc123");
 
-      // Tenant isolation: Org B sees zero feedback rows from Org A
       const orgBFb = await app.request("/v1/feedback?format=json", {
         headers: { authorization: `Bearer ${orgB.apiKey}` },
       });
       expect(orgBFb.status).toBe(200);
       expect(((await orgBFb.json()) as { feedback: unknown[] }).feedback).toHaveLength(0);
 
-      // 6. Brief returns live autonomy rollup, policyViolations, and feedbackCounts; chain stays valid offline
       const briefRes = await app.request(`/v1/orgs/${orgA.orgId}/brief`, {
         headers: { cookie: orgA.cookie },
       });
@@ -1509,7 +1443,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(allRecs.verification.ok).toBe(true);
       expect(verifyReceiptChain(allRecs.receipts, { expectedOrgId: orgA.orgId }).ok).toBe(true);
 
-      // 7. v0.2.1 perf verification: O(1) head summary matches full ?verify=true scan and 0003 indexes exist
       const verifiedRecsRes = await app.request(`/v1/receipts?limit=2&verify=true`, {
         headers: { authorization: `Bearer ${orgA.apiKey}` },
       });

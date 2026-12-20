@@ -122,7 +122,6 @@ export const ProposeActionInputSchema = z
     summary: z.string().min(1).max(280).optional(),
     /** Concise explanation of why the agent proposed this action (shown on Decision Card & Review). */
     rationale: z.string().min(1).max(2000).optional(),
-    /** Optional delegation/run context carried into receipts for cross-system tracing. */
     agentName: z.string().min(1).max(120).optional(),
     runId: z.string().min(1).max(128).optional(),
     /** Optional pointer to an external execution trace (Eve, OTel, Langfuse, CLI transcript). */
@@ -172,7 +171,6 @@ export type UpdateOutcomeInput = z.infer<typeof UpdateOutcomeInputSchema>;
 
 export const RecordFeedbackInputSchema = z.object({
   signal: FeedbackSignalSchema,
-  /** Strictly optional — low-friction 1-click feedback must never force a form. */
   reasonCode: FeedbackReasonCodeSchema.optional(),
   note: z.string().min(1).max(1000).optional(),
 });
@@ -228,7 +226,6 @@ export const PolicyRuleSchema = z.object({
   dailyCapCents: z.number().int().nonnegative().optional(),
   /** If true, exceeding caps hard-denies instead of routing to human approval. */
   hardDenyOverCap: z.boolean().optional(),
-  /** Optional label for Cockpit / Executive Brief display. */
   description: z.string().max(240).optional(),
 });
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>;

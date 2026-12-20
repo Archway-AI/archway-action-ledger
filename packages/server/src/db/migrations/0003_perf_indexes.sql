@@ -1,7 +1,3 @@
--- Archway Action Ledger v0.2.1 — Partial & Covering Indexes for Hot Runtime Paths
--- Strictly additive & idempotent; eliminates full org scans on sweep, daily spend caps,
--- action feeds, feedback declines, and per-action receipt lookups.
-
 CREATE INDEX IF NOT EXISTS ix_al_actions_pending_expiry
   ON al_actions (org_id, expires_at)
   WHERE status = 'pending_approval';

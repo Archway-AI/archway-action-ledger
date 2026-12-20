@@ -86,7 +86,6 @@ describe("@archwayai/action-ledger", () => {
       "POST /v1/actions/act_1/complete",
     ]);
 
-    // Opt-in skipPreflightOnFreshAuto skips redundant /v1/warrants/verify only on fresh auto approvals
     calls.length = 0;
     const fastOut = await ledger.govern(
       { action: "gorgias.note.add", target: "ticket:42", risk: "standard", input: { body: "Hi" } },
@@ -204,7 +203,6 @@ describe("@archwayai/action-ledger", () => {
     expect(names).toContain("action_ledger_propose");
     expect(names.some((n) => n.includes("approve") || n.includes("decide"))).toBe(false);
 
-    // MCP ping & notifications/initialized behavior for stdio clients
     expect(await handleMcpRequest(ledger, { jsonrpc: "2.0", id: 9, method: "ping" })).toEqual({
       jsonrpc: "2.0",
       id: 9,
@@ -214,7 +212,6 @@ describe("@archwayai/action-ledger", () => {
       await handleMcpRequest(ledger, { jsonrpc: "2.0", method: "notifications/initialized" }),
     ).toBeNull();
 
-    // Filtered by actionId (starts at seq=2, non-contiguous) must verify individual receipt hashes offline
     const filtered = await handleMcpRequest(ledger, {
       jsonrpc: "2.0",
       id: 2,
@@ -311,7 +308,6 @@ describe("@archwayai/action-ledger", () => {
       refusal: { code: "upstream_non_json", retryable: true },
     });
 
-    // Ordinary HTTP 403 refusals (e.g. insufficient_scope) throw ActionLedgerRefusalError, never TypeError
     const forbiddenFetch: typeof fetch = vi.fn(
       async () =>
         new Response(
@@ -340,7 +336,6 @@ describe("@archwayai/action-ledger", () => {
       refusal: { code: "insufficient_scope" },
     });
 
-    // TimeoutError and Node fetch-failed (cause.code=ECONNRESET) both classify as outcome='unknown'
     const ambiguousOutcomes: string[] = [];
     const ambFetch: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
@@ -426,7 +421,6 @@ describe("@archwayai/action-ledger", () => {
     ).rejects.toThrow(/gateway error/);
     expect(ambiguousOutcomes).toEqual(["unknown", "unknown", "unknown", "unknown"]);
 
-    // exportAllReceipts() paginates across multiple pages via afterSeq without truncating
     const pagesFetch: typeof fetch = vi.fn(async (input) => {
       const u = new URL(String(input));
       const afterSeq = Number(u.searchParams.get("afterSeq") ?? "0");
@@ -566,7 +560,6 @@ describe("@archwayai/action-ledger", () => {
       fetch: mockFetch,
     });
 
-    // 1-line wrap(mode: "observe")
     const wrapped = ledger.wrap(
       async (input: { ticketId: string }) => ({ sentId: `msg_${input.ticketId}` }),
       {
@@ -583,7 +576,6 @@ describe("@archwayai/action-ledger", () => {
       expect(wrappedRes.result).toEqual({ sentId: "msg_42" });
     }
 
-    // governedTool(mode: "observe")
     const observedTool = governedTool(
       { description: "Send SLA update", execute: async (i: { id: string }) => ({ ok: i.id }) },
       {
@@ -597,13 +589,11 @@ describe("@archwayai/action-ledger", () => {
     const toolOut = await observedTool.execute({ id: "99" });
     expect(toolOut.governed).toBe("recorded");
 
-    // Delayed outcome + markdown guidance
     const outRes = await ledger.outcome("act_rec_1", { status: "positive", summary: "5/5 CSAT" });
     expect(outRes.receipt.id).toBe("rcpt_2");
     const md = await ledger.getGuidanceMarkdown({ action: "gorgias.*", limit: 3 });
     expect(md).toContain("Keep concise");
 
-    // CLI hooks: read-only tools ignored; mutating tools blocked on deny / recorded on post
     expect(normalizeHookActionName("claude-code", "mcp__gorgias__add-note")).toBe(
       "claude.mcp.gorgias.add_note",
     );
@@ -631,6 +621,61 @@ describe("@archwayai/action-ledger", () => {
     expect(preBlocked.exitCode).toBe(2);
     expect(preBlocked.stderr).toContain("policy_rule_denied");
 
+    const modeFetch: typeof fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.includes("/v1/actions?dryRun=true")) {
+        return new Response(
+          JSON.stringify({
+            dryRun: true,
+            payloadSha256: "a".repeat(64),
+            policyVersion: 1,
+            evaluation: {
+              decision: "require_approval",
+              reason: "no_matching_policy_rule",
+              effectiveRisk: "standard",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/actions")) {
+        return new Response(
+          JSON.stringify({
+            action: {
+              id: "act_enf_1",
+              orgId: "org_1",
+              action: "claude.tool.bash",
+              target: "bash:deploy",
+              payloadSha256: "a".repeat(64),
+              subjectRef: null,
+              risk: "standard",
+              status: "pending_approval",
+              policyReason: "no_matching_policy_rule",
+              approvalUrl: "http://localhost:4101/requests?action=act_enf_1",
+              expiresAt: "2026-12-20T18:00:00.000Z",
+            },
+            receipt: { id: "rcpt_enf_1", seq: 1, hash: "b".repeat(64) },
+            replayed: false,
+          }),
+          { status: 202 },
+        );
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+    const modeLedger = createActionLedger({
+      url: "http://localhost:4100",
+      apiKey: "al_dev_test",
+      fetch: modeFetch,
+    });
+    const hookStdin = JSON.stringify({
+      tool_name: "Bash",
+      tool_input: { command: "deploy", description: "Ship release" },
+    });
+    expect((await runHookPre(modeLedger, hookStdin, { mode: "advisory" })).exitCode).toBe(0);
+    const enforced = await runHookPre(modeLedger, hookStdin, { mode: "enforce" });
+    expect(enforced.exitCode).toBe(2);
+    expect(enforced.stderr).toContain("http://localhost:4101/requests?action=act_enf_1");
+
     const postOk = await runHookPost(
       ledger,
       JSON.stringify({
@@ -648,7 +693,6 @@ describe("@archwayai/action-ledger", () => {
     expect(renderHookInstallConfig("claude-code")).toContain("PreToolUse");
     expect(renderHookInstallConfig("codex")).toContain("post_tool");
 
-    // MCP exposes 7 strictly agent-safe tools (zero approve/decide/write_feedback)
     expect(MCP_TOOLS.length).toBe(7);
     expect(
       MCP_TOOLS.some(

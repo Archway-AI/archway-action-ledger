@@ -28,10 +28,6 @@ function encodeReceiptStr(val: string | null, field: string): string {
   return JSON.stringify(val);
 }
 
-/**
- * PII-free, append-only, hash-chained receipt construction and offline chain verification.
- */
-
 export const GENESIS_PREV_HASH = "0".repeat(64);
 
 export const RECEIPT_VERBS = [
@@ -90,6 +86,21 @@ export interface BuildReceiptInput {
   readonly prevHash: string;
 }
 
+export const RECEIPT_ENVELOPE_FIELDS = [
+  "actionId",
+  "actorId",
+  "actorType",
+  "bodyDigest",
+  "createdAt",
+  "id",
+  "orgId",
+  "payloadSha256",
+  "prevHash",
+  "seq",
+  "subjectRef",
+  "verb",
+] as const satisfies readonly (keyof Omit<ReceiptRecord, "body" | "hash">)[];
+
 export function computeReceiptBodyDigest(body: Record<string, unknown>): string {
   return canonicalDigest(DIGEST_DOMAINS.receiptBody, body);
 }
@@ -108,8 +119,6 @@ export function computeReceiptHash(fields: Omit<ReceiptRecord, "body" | "hash">)
       `${fields.seq} outside safe integer range`,
     );
   }
-  // Exact RFC 8785 UTF-16 key order for the fixed 12-field receipt envelope:
-  // actionId, actorId, actorType, bodyDigest, createdAt, id, orgId, payloadSha256, prevHash, seq, subjectRef, verb
   const canonical =
     `{"actionId":${encodeReceiptStr(fields.actionId, "actionId")}` +
     `,"actorId":${encodeReceiptStr(fields.actorId, "actorId")}` +
