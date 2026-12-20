@@ -1,33 +1,22 @@
-# Archway Action Ledger — Engineering & Agent Rules
+# Agent rules for Archway Action Ledger
 
-Archway Action Ledger is a **thin, hook-in Governance & Receipt Control Plane** (Apache-2.0, public `@archwayai/*` scope).
-It owns **WHO** (org/agent identity), **WHETHER** (policy, spend caps, kill switch, human-only approval), **SINGLE-USE WARRANTS**, and **TAMPER-EVIDENT RECEIPTS**.
+Archway Action Ledger is a thin governance and receipt control plane (Apache-2.0, public `@archwayai/*` scope). It owns org and agent identity, policy and spend caps, kill switches, human-only approvals, single-use warrants, and tamper-evident receipts.
 
-It does **NOT** host product modules, run background SaaS execution workers, hold third-party SaaS credentials, or orchestrate cross-app GDPR fan-out. Calling apps, MCP gateways, and AI agents (including Vercel `eve` / AI SDK agents) stay in their own repos/runtimes and hook in via `@archwayai/action-ledger`.
+Do not host product modules, background SaaS workers, third-party SaaS credentials, or cross-app GDPR fan-out in this repository. Calling apps, MCP gateways, and AI agents stay in their own repositories and integrate through `@archwayai/action-ledger`.
 
-## Hard Invariants (Never Weaken)
+## Hard invariants
 
-1. **Agents never approve:** Machine API keys (`al_live_*` / `al_dev_*`) cannot call `/v1/orgs/:orgId/actions/:id/decide` or `/v1/orgs/:orgId/actions/:id/reconcile`. Only an authenticated human session or HMAC-verified allowlisted Slack user can vote.
-2. **Digest-bound approvals:** Every approval and single-use warrant binds the canonical RFC 8785 SHA-256 `payload_sha256` of `{ action, target, input, amountCents, currency }`.
-3. **Atomic single-use execution:** Warrants are consumed atomically in Postgres (`UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING *`).
-4. **Instant kill switch:** Org, agent, and action-type kill switches are checked at `propose`, `decide`, and `warrant consume`. Every engage/release writes a receipt.
-5. **Honest `outcome_unknown`:** Expired/uncompleted warrants transition to `outcome_unknown` and require explicit human reconciliation—never silent success.
-6. **Append-only PII-free receipts:** `al_receipts` carries opaque `subject_ref` hashes only, chained by `(org_id, seq, prev_hash, hash)` with Postgres triggers blocking `UPDATE`/`DELETE`/`TRUNCATE`, verifiable offline via `verifyReceiptChain()`.
-7. **Real Postgres tests, zero memory-DB clones:** Test database and tenant-isolation behavior directly against Postgres 17. Do not build duplicate in-memory Postgres emulators.
+1. **Agents never approve.** Machine API keys (`al_live_*` and `al_dev_*`) cannot call `/v1/orgs/:orgId/actions/:id/decide` or `/v1/orgs/:orgId/actions/:id/reconcile`. Only an authenticated human session or HMAC-verified allowlisted Slack user can vote.
+2. **Digest-bound approvals.** Every approval and single-use warrant binds the canonical RFC 8785 SHA-256 `payload_sha256` of `{ action, target, input, amountCents, currency }`.
+3. **Atomic single-use execution.** Consume warrants atomically in Postgres (`UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING *`).
+4. **Instant kill switch.** Check org, agent, and action-type kill switches at `propose`, `decide`, and warrant consume, writing a receipt on every engage or release.
+5. **Honest `outcome_unknown`.** Expired or uncompleted warrants transition to `outcome_unknown` and require explicit human reconciliation, never silent success.
+6. **Append-only PII-free receipts.** `al_receipts` stores opaque `subject_ref` hashes chained by `(org_id, seq, prev_hash, hash)`, with Postgres triggers blocking `UPDATE`, `DELETE`, and `TRUNCATE`, verifiable offline via `verifyReceiptChain()`.
+7. **Real Postgres tests only.** Test database and tenant-isolation behavior against Postgres 17. Do not build in-memory Postgres emulators.
 
-## Anti-Bloat Ceilings (Enforced by `pnpm budget:check`)
+## Verification and release boundaries
 
-- Workspace packages: `<= 6` (`@archwayai/action-ledger-core`, `@archwayai/action-ledger-server`, `@archwayai/action-ledger`, `apps/cockpit`, plus optional adapter/example).
-- Production source code (`packages/*/src`, `apps/*/src`): `<= 15,000` LOC.
-- SQL migrations: `<= 10` files.
-- CI wall time target: `< 90s` (hard ceiling `< 3 min`).
-- Public OSS only: zero private or SSH-keyed dependencies.
-- DCO sign-off (`git commit -s`) required on all commits.
-
-## Key Documentation & Verification Gates
-
-- Strategy, boundaries & roadmap: [`docs/architecture-and-roadmap.md`](docs/architecture-and-roadmap.md)
-- Consumer & MCP gateway integration guide: [`docs/integration-guide.md`](docs/integration-guide.md)
-- Single-origin Vercel + Neon production guide: [`docs/deploy-vercel-neon.md`](docs/deploy-vercel-neon.md)
-- Cross-language conformance vectors: [`conformance/v1/vectors.json`](conformance/v1/vectors.json) + `scripts/verify-conformance.py`
-- Run `pnpm verify` (typecheck, build, lint, format, unit + conformance tests, `budget:check`, `hygiene-check`) and `pnpm pack:check` before opening a PR.
+- Keep this repository public OSS only with zero private or SSH-keyed dependencies.
+- Sign off every commit with `git commit -s` (DCO).
+- Run `pnpm verify` (includes `budget:check` and `hygiene-check`) and `pnpm pack:check` before opening a PR.
+- Reference docs: [`docs/architecture-and-roadmap.md`](docs/architecture-and-roadmap.md), [`docs/integration-guide.md`](docs/integration-guide.md), [`docs/deploy-vercel-neon.md`](docs/deploy-vercel-neon.md), and [`conformance/v1/vectors.json`](conformance/v1/vectors.json) with `scripts/verify-conformance.py`.
