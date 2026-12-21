@@ -152,7 +152,7 @@ export function CockpitNav() {
           </select>
         ) : null}
       </div>
-      <nav aria-label="Primary" className="flex flex-wrap items-center gap-1.5">
+      <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
         {LINKS.map((item) => {
           const active = pathname === item.href || (pathname === "/" && item.href === "/requests");
           return (
@@ -170,18 +170,19 @@ export function CockpitNav() {
             </Link>
           );
         })}
+        <span aria-hidden="true" className="mx-1.5 hidden h-4 w-px bg-ds-line sm:inline-block" />
         <button
           type="button"
           onClick={toggleMode}
           aria-label={mode === "light" ? "Switch to dark mode" : "Switch to light mode"}
-          className="ml-1 rounded-md border border-ds-line px-2.5 py-1.5 text-xs font-medium text-ds-muted hover:bg-ds-subtle hover:text-ds-foreground"
+          className="rounded-md px-2.5 py-1.5 text-xs font-medium text-ds-muted transition-colors hover:bg-ds-subtle hover:text-ds-foreground"
         >
           {mode === "light" ? "Dark" : "Light"}
         </button>
         {userLabel ? (
-          <div className="ml-1 flex items-center gap-2">
+          <div className="flex items-center gap-1.5 pl-1">
             <span
-              className="text-xs font-medium text-ds-muted"
+              className="hidden text-xs font-medium text-ds-muted sm:inline"
               data-session-state="signed-in"
               title={userEmail ?? undefined}
             >
@@ -190,7 +191,7 @@ export function CockpitNav() {
             <button
               type="button"
               onClick={() => void onSignOut()}
-              className="rounded-md border border-ds-line px-3 py-1.5 text-sm font-medium text-ds-muted hover:bg-ds-subtle hover:text-ds-foreground"
+              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-ds-muted transition-colors hover:bg-ds-subtle hover:text-ds-foreground"
             >
               Sign out
             </button>
@@ -199,7 +200,7 @@ export function CockpitNav() {
           <Link
             href="/sign-in"
             aria-current={pathname === "/sign-in" ? "page" : undefined}
-            className="ml-1 rounded-md border border-ds-line px-3 py-1.5 text-sm font-medium text-ds-muted hover:text-ds-foreground"
+            className="ml-1 rounded-md border border-ds-line px-3 py-1.5 text-sm font-medium text-ds-muted transition-colors hover:bg-ds-subtle hover:text-ds-foreground"
           >
             Sign in
           </Link>

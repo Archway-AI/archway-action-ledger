@@ -1,0 +1,240 @@
+import type {
+  CockpitAction,
+  CockpitAttestation,
+  CockpitFeedbackEntry,
+  CockpitFeedbackSignal,
+} from "./api";
+import { humanizePolicyReason } from "./impact-preview";
+
+export type BadgeTone = "ok" | "neutral" | "warn" | "err";
+
+const STATUS_LABELS: Record<string, string> = {
+  pending_approval: "Needs approval",
+  outcome_unknown: "Outcome unknown",
+  recorded: "Logged",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  denied: "Blocked",
+  declined: "Declined",
+  expired: "Expired",
+  reconciled: "Resolved",
+  approved: "Approved",
+  unknown: "Unknown",
+  positive: "Succeeded",
+  negative: "Failed",
+  reverted: "Reversed",
+};
+
+const RISK_LABELS: Record<CockpitAction["risk"], string> = {
+  low: "Low",
+  standard: "Standard",
+  high: "High",
+  critical: "Critical",
+};
+
+const REASON_LABELS: Record<string, string> = {
+  great_judgment: "Good judgment",
+  outcome_confirmed: "Outcome confirmed",
+  missing_business_rule: "Missing rule",
+  wrong_judgment: "Wrong call",
+  wrong_tone_or_creative: "Wrong tone",
+  bad_or_stale_data: "Stale data",
+  timing_only: "Wrong timing",
+  policy_violation: "Policy alert",
+};
+
+const RECEIPT_VERBS: Record<string, { readonly label: string; readonly tone: BadgeTone }> = {
+  "action.proposed": { label: "Proposed", tone: "neutral" },
+  "action.recorded": { label: "Logged", tone: "neutral" },
+  "action.approved": { label: "Approved", tone: "ok" },
+  "action.declined": { label: "Declined", tone: "warn" },
+  "action.denied": { label: "Blocked", tone: "err" },
+  "action.warrant_issued": { label: "Authorized", tone: "ok" },
+  "action.succeeded": { label: "Completed", tone: "ok" },
+  "action.failed": { label: "Failed", tone: "err" },
+  "action.outcome_unknown": { label: "Outcome unknown", tone: "warn" },
+  "action.outcome_updated": { label: "Outcome updated", tone: "neutral" },
+  "action.reconciled": { label: "Resolved", tone: "ok" },
+  "action.expired": { label: "Expired", tone: "neutral" },
+  "feedback.recorded": { label: "Feedback added", tone: "neutral" },
+  "kill_switch.engaged": { label: "Agents paused", tone: "err" },
+  "kill_switch.released": { label: "Agents resumed", tone: "ok" },
+  "policy.updated": { label: "Policy updated", tone: "neutral" },
+  "api_key.created": { label: "Key created", tone: "neutral" },
+  "api_key.revoked": { label: "Key revoked", tone: "warn" },
+};
+
+const DECISION_LABELS: Record<string, string> = {
+  auto: "Auto-allowed",
+  require_approval: "Approval required",
+  deny: "Blocked",
+};
+
+const RESOLUTION_LABELS: Record<string, string> = {
+  confirmed_succeeded: "Confirmed ran",
+  confirmed_failed: "Did not run",
+  compensated: "Reversed",
+};
+
+function sentenceCase(raw: string): string {
+  const cleaned = raw.replaceAll("_", " ").replaceAll(".", " ").trim();
+  if (!cleaned) return "";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function humanizeStatus(status: string): string {
+  if (Object.hasOwn(STATUS_LABELS, status)) return STATUS_LABELS[status]!;
+  return sentenceCase(status) || "Unknown";
+}
+
+export function statusBadgeTone(status: string): BadgeTone {
+  if (
+    status === "succeeded" ||
+    status === "approved" ||
+    status === "reconciled" ||
+    status === "positive"
+  ) {
+    return "ok";
+  }
+  if (status === "failed" || status === "denied" || status === "negative") return "err";
+  if (status === "outcome_unknown" || status === "pending_approval" || status === "declined") {
+    return "warn";
+  }
+  return "neutral";
+}
+
+export function humanizeRisk(risk: CockpitAction["risk"]): string {
+  return RISK_LABELS[risk];
+}
+
+export function humanizeAttestation(attestation: CockpitAttestation | undefined): {
+  readonly label: string;
+  readonly tone: BadgeTone;
+} {
+  if (attestation === "warrant_governed") return { label: "Gated", tone: "ok" };
+  if (attestation === "policy_auto") return { label: "Auto-allowed", tone: "neutral" };
+  return { label: "Observed", tone: "warn" };
+}
+
+export function humanizeFeedbackSignal(signal: CockpitFeedbackSignal): string {
+  if (signal === "reinforce") return "Good call";
+  if (signal === "correct") return "Needs change";
+  return "Guidance";
+}
+
+export function humanizeReasonCode(code: string): string {
+  if (Object.hasOwn(REASON_LABELS, code)) return REASON_LABELS[code]!;
+  return sentenceCase(code);
+}
+
+export function humanizeReceiptVerb(verb: string): {
+  readonly label: string;
+  readonly tone: BadgeTone;
+} {
+  if (Object.hasOwn(RECEIPT_VERBS, verb)) return RECEIPT_VERBS[verb]!;
+  return { label: sentenceCase(verb) || verb, tone: "neutral" };
+}
+
+export function humanizeActor(actorType: string, actorId: string): string {
+  if (actorType === "system") return actorId === "system" ? "System" : `System · ${actorId}`;
+  if (actorType === "human" || actorType === "user") {
+    return actorId.startsWith("usr_") ? `User ${actorId}` : actorId;
+  }
+  const prefix = actorType === "agent" ? "Agent" : sentenceCase(actorType);
+  return prefix ? `${prefix} ${actorId}` : actorId;
+}
+
+export function humanizeScope(scope: string): string {
+  if (scope === "org") return "Organization";
+  if (scope === "agent") return "Agent";
+  if (scope === "action") return "Action";
+  return sentenceCase(scope);
+}
+
+export function humanizeReceiptDetails(verb: string, body: Record<string, unknown>): string[] {
+  const details: string[] = [];
+  const decision = body["decision"];
+  if (typeof decision === "string" && decision.length > 0) {
+    details.push(DECISION_LABELS[decision] ?? sentenceCase(decision));
+  }
+  const policyReason = body["policyReason"];
+  if (
+    typeof policyReason === "string" &&
+    policyReason.length > 0 &&
+    !(verb === "action.recorded" && policyReason === "unmanaged_action_observed")
+  ) {
+    const label = humanizePolicyReason(policyReason);
+    if (!details.includes(label)) details.push(label);
+  }
+  const declineReason = body["declineReason"];
+  if (typeof declineReason === "string" && declineReason.length > 0) {
+    details.push(humanizeReasonCode(declineReason));
+  }
+  const resolution = body["resolution"];
+  if (typeof resolution === "string" && resolution.length > 0) {
+    details.push(RESOLUTION_LABELS[resolution] ?? sentenceCase(resolution));
+  }
+  const providerRef = body["providerRef"];
+  if (typeof providerRef === "string" && providerRef.trim().length > 0) {
+    details.push(`Ref ${providerRef.trim()}`);
+  }
+  const scope = body["scope"];
+  if (typeof scope === "string" && scope.length > 0) {
+    details.push(`${humanizeScope(scope)} scope`);
+  }
+  const policyVersion = body["policyVersion"];
+  if (policyVersion !== undefined && policyVersion !== null && String(policyVersion).length > 0) {
+    details.push(`Policy v${String(policyVersion)}`);
+  }
+  const reason = body["reason"];
+  if (typeof reason === "string" && reason.trim().length > 0) {
+    details.push(reason.trim());
+  }
+  return details;
+}
+
+export interface GroupedFeedbackChip {
+  readonly key: string;
+  readonly signal: CockpitFeedbackSignal;
+  readonly label: string;
+  readonly count: number;
+}
+
+export function summarizeFeedback(items: readonly CockpitFeedbackEntry[]): GroupedFeedbackChip[] {
+  const grouped = new Map<string, GroupedFeedbackChip>();
+  for (const fb of items) {
+    const reasonText = fb.reasonCode ? humanizeReasonCode(fb.reasonCode) : "";
+    const noteText = fb.note?.trim() ? fb.note.trim().slice(0, 60) : "";
+    const parts = [humanizeFeedbackSignal(fb.signal)];
+    if (reasonText) parts.push(reasonText);
+    if (noteText) parts.push(noteText);
+    const label = parts.join(" · ");
+    const key = `${fb.signal}|${fb.reasonCode ?? ""}|${noteText}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      grouped.set(key, { ...existing, count: existing.count + 1 });
+    } else {
+      grouped.set(key, { key, signal: fb.signal, label, count: 1 });
+    }
+  }
+  return Array.from(grouped.values());
+}
+
+export function formatShortTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}

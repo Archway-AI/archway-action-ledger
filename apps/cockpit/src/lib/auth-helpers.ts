@@ -30,10 +30,10 @@ export function humanizeAuthError(code: string | null | undefined): string | nul
     return "Google sign-in was canceled or denied.";
   }
   if (normalized === "state_mismatch" || normalized === "oauth_code_missing") {
-    return "Google sign-in session expired. Please try again.";
+    return "Google sign-in session expired. Try again.";
   }
   if (normalized === "unable_to_create_user") {
-    return "Unable to complete Google sign-in for this account.";
+    return "Could not complete Google sign-in for this account.";
   }
-  return "Sign-in could not be completed. Please try again.";
+  return "Could not complete sign-in. Try again.";
 }

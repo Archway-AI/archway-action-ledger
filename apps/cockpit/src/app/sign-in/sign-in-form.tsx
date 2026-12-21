@@ -81,7 +81,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
                     d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.85s2.59-5.85 5.76-5.85c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.2 14.69 3.25 12.17 3.25 7.1 3.25 3 7.35 3 12.42s4.1 9.17 9.17 9.17c5.29 0 8.8-3.72 8.8-8.95 0-.6-.07-1.06-.15-1.54Z"
                   />
                 </svg>
-                {googlePending ? "Redirecting to Google…" : "Continue with Google"}
+                {googlePending ? "Redirecting to Google..." : "Continue with Google"}
               </Button>
               <div className="flex items-center gap-3 text-xs text-ds-muted">
                 <span className="h-px flex-1 bg-ds-line" />
