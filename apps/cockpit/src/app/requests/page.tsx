@@ -11,6 +11,12 @@ import {
 } from "@archwayai/ui/decision";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
 import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
+import {
+  humanizeAttestation,
+  humanizeRisk,
+  humanizeStatus,
+  statusBadgeTone,
+} from "../../lib/format";
 import { extractSafeEvidence, projectDecisionCard, safeTraceUrl } from "../../lib/impact-preview";
 import {
   ORG_CHANGE_EVENT,
@@ -20,6 +26,14 @@ import {
   withOrgParam,
   writeStoredOrgId,
 } from "../../lib/org-selection";
+
+function queueSummaryText(alerts: number, unknown: number, waiting: number): string {
+  const parts: string[] = [];
+  if (alerts > 0) parts.push(`${alerts} policy ${alerts === 1 ? "alert" : "alerts"}`);
+  if (unknown > 0) parts.push(`${unknown} ${unknown === 1 ? "outcome" : "outcomes"} to check`);
+  if (waiting > 0) parts.push(`${waiting} waiting for approval`);
+  return parts.length > 0 ? parts.join(" · ") : "Nothing waiting right now.";
+}
 
 export default function RequestsPage() {
   const [orgId, setOrgId] = useState<string | null>(null);
@@ -87,7 +101,7 @@ export default function RequestsPage() {
       }
       setActions(Array.from(combined.values()));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load queue");
+      setError(err instanceof Error ? err.message : "Could not load approvals");
     }
   }, []);
 
@@ -192,7 +206,7 @@ export default function RequestsPage() {
       await cockpitApi.decide(orgId, a.id, { verdict: "approve", payloadSha256: a.payloadSha256 });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to approve action");
+      setError(err instanceof Error ? err.message : "Could not approve action");
     }
   }
 
@@ -210,7 +224,7 @@ export default function RequestsPage() {
       setDeclineNote("");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to decline action");
+      setError(err instanceof Error ? err.message : "Could not decline action");
     }
   }
 
@@ -221,7 +235,13 @@ export default function RequestsPage() {
     if (!orgId) return;
     try {
       setError(null);
-      const note = reconcileNotes[a.id]?.trim() || `Marked ${resolution} in Cockpit`;
+      const defaultNote =
+        resolution === "confirmed_succeeded"
+          ? "Confirmed done in Cockpit"
+          : resolution === "confirmed_failed"
+            ? "Confirmed did not run in Cockpit"
+            : "Marked reversed in Cockpit";
+      const note = reconcileNotes[a.id]?.trim() || defaultNote;
       const providerRef = reconcileRefs[a.id]?.trim() || undefined;
       await cockpitApi.reconcile(orgId, a.id, {
         resolution,
@@ -230,18 +250,17 @@ export default function RequestsPage() {
       });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reconcile action");
+      setError(err instanceof Error ? err.message : "Could not update outcome");
     }
   }
 
   return (
-    <div className="mx-auto flex min-w-0 max-w-2xl flex-col gap-6">
-      <div className="flex items-center justify-between">
+    <div className="mx-auto flex min-w-0 max-w-2xl flex-col gap-7">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Needs you</h1>
-          <p className="text-sm text-ds-muted">
-            {policyAlerts.length > 0 ? `${policyAlerts.length} policy alerts · ` : ""}
-            {unknownOutcomes.length} needs resolution · {waiting.length} waiting for approval
+          <p className="mt-0.5 text-sm text-ds-muted">
+            {queueSummaryText(policyAlerts.length, unknownOutcomes.length, waiting.length)}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -255,24 +274,23 @@ export default function RequestsPage() {
       {error ? (
         <Card>
           <CardContent className="pt-4 text-sm text-ds-danger">
-            {error} —{" "}
+            {error}.{" "}
             <a href="/sign-in" className="underline">
-              Sign in first
-            </a>
-            .
+              Sign in
+            </a>{" "}
+            to continue.
           </CardContent>
         </Card>
       ) : null}
 
       {focusedAction ? (
         <section aria-label="Focused action" className="flex min-w-0 flex-col gap-3">
-          <h2 className="text-xs font-semibold tracking-wider text-ds-muted uppercase">
-            Linked action (already resolved)
-          </h2>
+          <h2 className="text-sm font-semibold text-ds-muted">Selected action</h2>
           {(() => {
             const focusedTraceHref = safeTraceUrl(focusedAction);
             const focusedEvidence = extractSafeEvidence(focusedAction);
             const focusedExpanded = expandedId === focusedAction.id;
+            const focusedAtt = humanizeAttestation(focusedAction.attestation);
             return (
               <Card className="min-w-0 overflow-hidden">
                 <CardHeader>
@@ -281,42 +299,29 @@ export default function RequestsPage() {
                       {focusedAction.summary ?? focusedAction.action}
                     </CardTitle>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {focusedAction.attestation ? (
-                        <Badge
-                          tone={
-                            focusedAction.attestation === "warrant_governed"
-                              ? "ok"
-                              : focusedAction.attestation === "policy_auto"
-                                ? "neutral"
-                                : "warn"
-                          }
-                        >
-                          {focusedAction.attestation === "warrant_governed"
-                            ? "Warrant-gated"
-                            : focusedAction.attestation === "policy_auto"
-                              ? "Policy auto"
-                              : "Observed hook"}
-                        </Badge>
-                      ) : null}
                       {focusedAction.policyViolation ? (
-                        <Badge tone="err">policy_violation</Badge>
+                        <Badge tone="err">Policy alert</Badge>
                       ) : null}
-                      <Badge tone="neutral">{focusedAction.status}</Badge>
+                      <Badge tone={statusBadgeTone(focusedAction.status)}>
+                        {humanizeStatus(focusedAction.status)}
+                      </Badge>
                     </div>
                   </div>
                 </CardHeader>
                 <CardContent className="flex min-w-0 flex-col gap-3 text-sm text-ds-muted">
-                  <p className="min-w-0 break-words">
-                    Action <span className="aui-mono break-all">{focusedAction.action}</span> ·
-                    Target <span className="aui-mono break-all">{focusedAction.target}</span> ·
-                    Agent{" "}
-                    <span className="aui-mono break-all">
+                  <p className="min-w-0 break-words text-xs">
+                    <span>{focusedAtt.label}</span>
+                    {" · "}
+                    <span className="break-all">
                       {focusedAction.agentName ?? focusedAction.agentId}
                     </span>
+                    {" · "}
+                    <span className="aui-mono break-all">{focusedAction.action}</span>
+                    {" · "}
+                    <span className="aui-mono break-all">{focusedAction.target}</span>
                   </p>
                   {focusedAction.rationale ? (
-                    <p className="rounded-md bg-ds-subtle px-3 py-2 text-xs break-words text-ds-foreground">
-                      <span className="font-semibold text-ds-muted">Why: </span>
+                    <p className="border-l-2 border-ds-line pl-3 text-xs break-words text-ds-foreground">
                       {focusedAction.rationale}
                     </p>
                   ) : null}
@@ -325,14 +330,16 @@ export default function RequestsPage() {
                   ) : null}
                   {focusedAction.outcome ? (
                     <p className="text-xs break-words text-ds-muted">
-                      <span className="font-semibold text-ds-foreground">Outcome: </span>
-                      <span className="aui-mono">{focusedAction.outcome.status}</span>
-                      {focusedAction.outcome.summary ? ` — ${focusedAction.outcome.summary}` : ""}
+                      Outcome {humanizeStatus(focusedAction.outcome.status).toLowerCase()}
+                      {focusedAction.outcome.summary ? `. ${focusedAction.outcome.summary}` : "."}
                     </p>
                   ) : null}
-                  <div className="flex flex-wrap items-center gap-4 text-xs">
-                    <a href={withOrgParam("/ledger", orgId)} className="underline">
-                      Inspect full receipt chain in Ledger →
+                  <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                    <a
+                      href={withOrgParam("/ledger", orgId)}
+                      className="underline hover:text-ds-foreground"
+                    >
+                      View receipts
                     </a>
                     {focusedTraceHref ? (
                       <a
@@ -341,7 +348,7 @@ export default function RequestsPage() {
                         rel="noreferrer"
                         className="underline hover:text-ds-foreground"
                       >
-                        Open full trace →
+                        Open trace
                       </a>
                     ) : null}
                     <button
@@ -351,14 +358,13 @@ export default function RequestsPage() {
                       className="underline hover:text-ds-foreground"
                       onClick={() => setExpandedId(focusedExpanded ? null : focusedAction.id)}
                     >
-                      {focusedExpanded
-                        ? "Hide cryptographic proof & payload"
-                        : "Inspect cryptographic proof & payload"}
+                      {focusedExpanded ? "Hide details" : "Show details"}
                     </button>
                   </div>
                   {focusedExpanded ? (
                     <div id={`details-${focusedAction.id}`} className="flex min-w-0 flex-col gap-2">
                       <ReceiptAuditSection
+                        title="Verification details"
                         audit={{
                           requestId: focusedAction.id,
                           revision: 1,
@@ -389,9 +395,7 @@ export default function RequestsPage() {
 
       {policyAlerts.length > 0 ? (
         <section aria-label="Policy alerts" className="flex min-w-0 flex-col gap-3">
-          <h2 className="text-xs font-semibold tracking-wider text-ds-danger uppercase">
-            Policy alerts (observed bypass or deny match)
-          </h2>
+          <h2 className="text-sm font-semibold text-ds-danger">Policy alerts</h2>
           {policyAlerts.map((a) => {
             const traceHref = safeTraceUrl(a);
             return (
@@ -401,25 +405,37 @@ export default function RequestsPage() {
                     <CardTitle className="min-w-0 flex-1 break-words text-base">
                       {a.summary ?? a.action}
                     </CardTitle>
-                    <Badge tone="err">policy_violation</Badge>
+                    <Badge tone="err">Policy alert</Badge>
                   </div>
                 </CardHeader>
-                <CardContent className="flex min-w-0 flex-col gap-2 text-sm text-ds-muted">
-                  <p className="min-w-0 break-words">
-                    Action <span className="aui-mono break-all">{a.action}</span> on{" "}
-                    <span className="aui-mono break-all">{a.target}</span> · Agent{" "}
-                    <span className="aui-mono break-all">{a.agentName ?? a.agentId}</span>
+                <CardContent className="flex min-w-0 flex-col gap-2.5 text-sm text-ds-muted">
+                  <p className="min-w-0 break-words text-xs">
+                    <span className="break-all">{a.agentName ?? a.agentId}</span>
+                    {" · "}
+                    <span className="aui-mono break-all">{a.action}</span>
+                    {" · "}
+                    <span className="aui-mono break-all">{a.target}</span>
                   </p>
                   {a.rationale ? (
-                    <p className="break-words text-xs text-ds-foreground">Why: {a.rationale}</p>
+                    <p className="border-l-2 border-ds-line pl-3 text-xs break-words text-ds-foreground">
+                      {a.rationale}
+                    </p>
                   ) : null}
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <a href={withOrgParam("/activity", orgId)} className="underline">
-                      Review &amp; coach in Activity →
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <a
+                      href={withOrgParam("/activity", orgId)}
+                      className="underline hover:text-ds-foreground"
+                    >
+                      Review in Activity
                     </a>
                     {traceHref ? (
-                      <a href={traceHref} target="_blank" rel="noreferrer" className="underline">
-                        Open full trace →
+                      <a
+                        href={traceHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-ds-foreground"
+                      >
+                        Open trace
                       </a>
                     ) : null}
                   </div>
@@ -432,9 +448,7 @@ export default function RequestsPage() {
 
       {unknownOutcomes.length > 0 ? (
         <section aria-label="Needs resolution" className="flex min-w-0 flex-col gap-3">
-          <h2 className="text-xs font-semibold tracking-wider text-ds-warning uppercase">
-            Needs resolution (uncertain external effect)
-          </h2>
+          <h2 className="text-sm font-semibold text-ds-warning">Check outcome</h2>
           {unknownOutcomes.map((a) => (
             <Card key={a.id} className="min-w-0 overflow-hidden border-ds-warning/50">
               <CardHeader>
@@ -442,26 +456,27 @@ export default function RequestsPage() {
                   <CardTitle className="min-w-0 flex-1 break-words text-base">
                     {a.summary ?? a.action}
                   </CardTitle>
-                  <Badge tone="warn">outcome_unknown</Badge>
+                  <Badge tone="warn">Outcome unknown</Badge>
                 </div>
               </CardHeader>
               <CardContent className="flex min-w-0 flex-col gap-3">
-                <p className="min-w-0 break-words text-sm text-ds-muted">
-                  Target <span className="aui-mono break-all">{a.target}</span> · Agent{" "}
-                  <span className="aui-mono break-all">{a.agentName ?? a.agentId}</span>
+                <p className="min-w-0 break-words text-xs text-ds-muted">
+                  <span className="break-all">{a.agentName ?? a.agentId}</span>
+                  {" · "}
+                  <span className="aui-mono break-all">{a.target}</span>
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input
-                    aria-label="Provider reference (optional)"
-                    placeholder="Provider reference (optional, e.g. re_123)"
+                    aria-label="Optional reference ID"
+                    placeholder="Optional reference ID"
                     value={reconcileRefs[a.id] ?? ""}
                     onChange={(e) =>
                       setReconcileRefs((prev) => ({ ...prev, [a.id]: e.target.value }))
                     }
                   />
                   <Input
-                    aria-label="Reconciliation note"
-                    placeholder="Reconciliation note (e.g. checked Gorgias / Stripe)"
+                    aria-label="Optional outcome note"
+                    placeholder="Optional note on what happened"
                     value={reconcileNotes[a.id] ?? ""}
                     onChange={(e) =>
                       setReconcileNotes((prev) => ({ ...prev, [a.id]: e.target.value }))
@@ -474,21 +489,21 @@ export default function RequestsPage() {
                     variant="primary"
                     onClick={() => void onReconcile(a, "confirmed_succeeded")}
                   >
-                    Confirmed succeeded
+                    Confirmed done
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() => void onReconcile(a, "confirmed_failed")}
                   >
-                    Confirmed no effect
+                    Did not run
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
                     onClick={() => void onReconcile(a, "compensated")}
                   >
-                    Compensated / reversed
+                    Reversed
                   </Button>
                 </div>
               </CardContent>
@@ -497,11 +512,11 @@ export default function RequestsPage() {
         </section>
       ) : null}
 
-      <section aria-label="Waiting approvals" className="flex flex-col gap-4">
+      <section aria-label="Waiting approvals" className="flex min-w-0 flex-col gap-4">
         {waiting.length === 0 ? (
           <Card>
             <CardContent className="py-10 text-center text-sm text-ds-muted">
-              All clear — no actions waiting for your approval.
+              No actions waiting for approval.
             </CardContent>
           </Card>
         ) : (
@@ -511,22 +526,22 @@ export default function RequestsPage() {
             const traceHref = safeTraceUrl(a);
             const isExpanded = expandedId === a.id;
             return (
-              <div key={a.id} className="flex flex-col gap-2">
+              <div key={a.id} className="flex min-w-0 flex-col gap-2">
                 {evidence ? <EvidenceThumb {...evidence} className="max-h-48 w-full" /> : null}
                 <DecisionCard
                   eyebrow={card.eyebrow}
-                  urgencyLabel={`${a.risk} risk`}
+                  urgencyLabel={`${humanizeRisk(a.risk)} risk`}
                   highRisk={a.risk === "high" || a.risk === "critical"}
                   headline={card.headline}
                   artifact={<ImpactPreview {...card.impact} />}
                   trustLine={card.trustLine}
-                  primaryLabel="Approve & issue warrant"
+                  primaryLabel="Approve"
                   onPrimary={() => void onApprove(a)}
                   declineLabel="Decline"
                   onDecline={() => setDecliningId(decliningId === a.id ? null : a.id)}
                   detailsHref={`#details-${a.id}`}
                 />
-                <div className="flex flex-wrap items-center justify-end gap-4">
+                <div className="flex flex-wrap items-center justify-end gap-4 px-1">
                   {traceHref ? (
                     <a
                       href={traceHref}
@@ -534,14 +549,14 @@ export default function RequestsPage() {
                       rel="noreferrer"
                       className="text-xs text-ds-muted underline hover:text-ds-foreground"
                     >
-                      Open full trace →
+                      Open trace
                     </a>
                   ) : null}
                   <button
                     type="button"
                     aria-expanded={isExpanded}
                     aria-controls={isExpanded ? `details-${a.id}` : undefined}
-                    className="text-xs text-ds-muted underline"
+                    className="text-xs text-ds-muted underline hover:text-ds-foreground"
                     onClick={() => {
                       if (isExpanded && window.location.hash === `#details-${a.id}`) {
                         window.history.replaceState(
@@ -553,14 +568,13 @@ export default function RequestsPage() {
                       setExpandedId(isExpanded ? null : a.id);
                     }}
                   >
-                    {isExpanded
-                      ? "Hide cryptographic proof & payload"
-                      : "Inspect cryptographic proof & payload"}
+                    {isExpanded ? "Hide verification details" : "Verification and payload"}
                   </button>
                 </div>
                 {isExpanded ? (
-                  <div id={`details-${a.id}`} className="flex flex-col gap-2">
+                  <div id={`details-${a.id}`} className="flex min-w-0 flex-col gap-2">
                     <ReceiptAuditSection
+                      title="Verification details"
                       audit={{
                         requestId: a.id,
                         revision: 1,
@@ -568,7 +582,7 @@ export default function RequestsPage() {
                         policyBundle: a.policyReason,
                       }}
                     />
-                    <pre className="overflow-x-auto rounded-md border border-ds-line bg-ds-subtle p-3 text-xs text-ds-foreground">
+                    <pre className="aui-mono overflow-x-auto rounded-md border border-ds-line bg-ds-subtle p-3 text-xs text-ds-foreground">
                       {JSON.stringify({ target: a.target, input: a.input }, null, 2)}
                     </pre>
                   </div>

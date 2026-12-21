@@ -19,8 +19,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Action Ledger — Archway",
-  description: "Decision inbox, agent activity review, kill switches, and verifiable receipts.",
+  title: "Action Ledger | Archway",
+  description: "Review agent approvals, activity, controls, and receipts.",
 };
 
 export default function RootLayout({ children }: { readonly children: ReactNode }) {
@@ -36,7 +36,7 @@ export default function RootLayout({ children }: { readonly children: ReactNode 
       <body className="min-h-screen antialiased">
         <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-4 py-6 sm:px-6">
           <CockpitNav />
-          <main className="flex-1 py-6">{children}</main>
+          <main className="flex-1 py-8">{children}</main>
         </div>
       </body>
     </html>

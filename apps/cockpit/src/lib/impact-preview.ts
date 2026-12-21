@@ -25,23 +25,23 @@ const INTERNAL_ID_RE =
   /\b(?:war_v1\.|al_(?:live|dev)_|(?:org|agt|act|war|rcpt|pol|sw|key|dec|usr|subj)_[A-Za-z0-9._-]{4,})/i;
 
 const POLICY_REASON_LABELS: Record<string, string> = {
-  policy_requires_approval: "Policy requires human sign-off",
-  no_matching_policy_rule: "No matching policy rule (fail-closed)",
+  policy_requires_approval: "Approval required by policy",
+  no_matching_policy_rule: "No matching policy rule",
   policy_rule_denied: "Blocked by policy rule",
-  invalid_policy_mode: "Invalid policy mode (fail-closed)",
-  caller_required_approval: "Caller requested human review",
-  critical_risk_floor: "Critical-risk approval floor",
-  invalid_daily_spend_total: "Spend total check (fail-closed)",
-  amount_required_for_capped_rule: "Missing amount for capped rule",
-  invalid_amount_cents: "Invalid monetary amount (fail-closed)",
-  money_requires_explicit_caps: "Uncapped monetary action",
-  exceeds_max_amount_cap: "Exceeds single-action spend cap",
-  exceeds_daily_spend_cap: "Exceeds daily auto-spend cap",
-  policy_auto_allowed: "Within autonomous policy",
-  unmanaged_action_observed: "Observed via post-hook",
-  "kill_switch_active:org": "Blocked by org kill switch",
-  "kill_switch_active:agent": "Blocked by agent kill switch",
-  "kill_switch_active:action": "Blocked by action kill switch",
+  invalid_policy_mode: "Invalid policy mode",
+  caller_required_approval: "Review requested by agent",
+  critical_risk_floor: "Critical risk requires approval",
+  invalid_daily_spend_total: "Daily spend check failed",
+  amount_required_for_capped_rule: "Missing amount for spending limit",
+  invalid_amount_cents: "Invalid amount",
+  money_requires_explicit_caps: "Spending limit required",
+  exceeds_max_amount_cap: "Over per-action limit",
+  exceeds_daily_spend_cap: "Over daily spending limit",
+  policy_auto_allowed: "Allowed by policy",
+  unmanaged_action_observed: "Logged by hook",
+  "kill_switch_active:org": "Blocked by organization stop",
+  "kill_switch_active:agent": "Blocked by agent stop",
+  "kill_switch_active:action": "Blocked by action stop",
 };
 
 export function isSafeCardText(raw: unknown, maxLen: number): raw is string {
@@ -161,12 +161,13 @@ export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
       : null;
   if (moneyText) {
     metrics.push({
-      label: "Financial impact",
+      label: "Amount",
       value: moneyText,
       tone: riskTone(action.risk),
     });
   }
-  const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Governed action";
+  const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Action";
+  const riskLabel = action.risk.charAt(0).toUpperCase() + action.risk.slice(1);
   metrics.push(
     {
       label: "Action",
@@ -174,24 +175,20 @@ export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
       tone: "neutral",
     },
     {
-      label: "Risk tier",
-      value: action.risk,
+      label: "Risk",
+      value: riskLabel,
       tone: riskTone(action.risk),
     },
     {
-      label: "Approval gate",
+      label: "Reason",
       value: humanizePolicyReason(action.policyReason),
       tone: "neutral",
     },
   );
 
-  const scopeLabel = isSafeCardText(action.target, 72)
-    ? `Target: ${action.target.trim()}`
-    : "Governed action impact";
+  const scopeLabel = isSafeCardText(action.target, 72) ? action.target.trim() : "Action summary";
 
-  const safeRationale = isSafeCardText(action.rationale, 180)
-    ? `Why: ${action.rationale.trim()}`
-    : undefined;
+  const safeRationale = isSafeCardText(action.rationale, 180) ? action.rationale.trim() : undefined;
 
   return {
     scopeLabel,
@@ -254,7 +251,7 @@ export interface DecisionCardProjection {
 }
 
 export function projectDecisionCard(action: CockpitAction): DecisionCardProjection {
-  const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Governed action";
+  const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Action";
   const safeAgent = isSafeCardText(action.agentName, 64)
     ? action.agentName.trim()
     : isSafeCardText(action.agentId, 64)
@@ -275,7 +272,7 @@ export function projectDecisionCard(action: CockpitAction): DecisionCardProjecti
   return {
     eyebrow: `${safeAction} · ${safeAgent}${amountSuffix}`,
     headline,
-    trustLine: `Policy: ${humanizePolicyReason(action.policyReason)} · Payload digest verified`,
+    trustLine: `${humanizePolicyReason(action.policyReason)} · Verified payload`,
     impact: deriveImpactPreview(action),
   };
 }

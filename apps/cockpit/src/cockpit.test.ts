@@ -57,7 +57,7 @@ describe("apps/cockpit invariants", () => {
     expect(layoutSrc).not.toContain("Inter");
 
     const activitySrc = readFileSync(join(cockpitRoot, "src/app/activity/page.tsx"), "utf8");
-    expect(activitySrc).toContain("Reinforce (+)");
+    expect(activitySrc).toContain("Good call");
     expect(activitySrc).toContain("submitFeedback");
   });
 
@@ -200,7 +200,7 @@ describe("apps/cockpit invariants", () => {
 
     for (const malformed of [null, 42, "bad", [], { metrics: "not-array" }, { metrics: [] }]) {
       const res = deriveImpactPreview(makeAction({ input: { impactPreview: malformed } }));
-      expect(res.metrics.some((m) => m.label === "Financial impact")).toBe(true);
+      expect(res.metrics.some((m) => m.label === "Amount")).toBe(true);
     }
   });
 
@@ -252,20 +252,18 @@ describe("apps/cockpit invariants", () => {
     );
     expect(projected.eyebrow).toBe("shopify.refund.create · Agent · $125.00");
     expect(projected.headline).toBe("Review shopify.refund.create");
-    expect(projected.trustLine).toBe("Policy: toString · Payload digest verified");
-    expect(projected.impact.scopeLabel).toBe("Governed action impact");
+    expect(projected.trustLine).toBe("toString · Verified payload");
+    expect(projected.impact.scopeLabel).toBe("Action summary");
     const serialized = JSON.stringify(projected);
     expect(serialized).not.toMatch(/@|555-867-5309|agt_eve_cx|war_v1|rcpt_|0x[0-9a-f]{24}/i);
   });
 
   it("maps real packages/core policy.ts reasons and formats ISO-4217 minor units accurately", () => {
-    expect(humanizePolicyReason("policy_requires_approval")).toBe("Policy requires human sign-off");
-    expect(humanizePolicyReason("no_matching_policy_rule")).toBe(
-      "No matching policy rule (fail-closed)",
-    );
-    expect(humanizePolicyReason("critical_risk_floor")).toBe("Critical-risk approval floor");
+    expect(humanizePolicyReason("policy_requires_approval")).toBe("Approval required by policy");
+    expect(humanizePolicyReason("no_matching_policy_rule")).toBe("No matching policy rule");
+    expect(humanizePolicyReason("critical_risk_floor")).toBe("Critical risk requires approval");
     expect(humanizePolicyReason("policy_rule_denied")).toBe("Blocked by policy rule");
-    expect(humanizePolicyReason("kill_switch_active:org")).toBe("Blocked by org kill switch");
+    expect(humanizePolicyReason("kill_switch_active:org")).toBe("Blocked by organization stop");
     expect(humanizePolicyReason("kill_switch_active:custom")).toBe("Blocked by active kill switch");
     expect(humanizePolicyReason("toString")).toBe("toString");
     expect(humanizePolicyReason("leaked_alice@example.com")).toBe("Human approval required");
@@ -469,5 +467,94 @@ describe("apps/cockpit invariants", () => {
 
     const authSrc = readFileSync(join(cockpitRoot, "../../packages/server/src/auth.ts"), "utf8");
     expect(authSrc).toContain("trustedProviders");
+  });
+
+  it("humanizes statuses, receipt verbs, and collapses duplicate feedback entries", async () => {
+    const {
+      humanizeActor,
+      humanizeAttestation,
+      humanizeReceiptDetails,
+      humanizeReceiptVerb,
+      humanizeReasonCode,
+      humanizeStatus,
+      summarizeFeedback,
+    } = await import("./lib/format");
+
+    expect(humanizeActor("human", "Mike Weber")).toBe("Mike Weber");
+    expect(humanizeActor("user", "usr_01abc")).toBe("User usr_01abc");
+    expect(humanizeActor("agent", "agt_support_cx")).toBe("Agent agt_support_cx");
+
+    expect(humanizeStatus("pending_approval")).toBe("Needs approval");
+    expect(humanizeStatus("outcome_unknown")).toBe("Outcome unknown");
+    expect(humanizeStatus("recorded")).toBe("Logged");
+    expect(humanizeAttestation("warrant_governed").label).toBe("Gated");
+    expect(humanizeAttestation("policy_auto").label).toBe("Auto-allowed");
+    expect(humanizeAttestation("agent_reported").label).toBe("Observed");
+    expect(humanizeReasonCode("missing_business_rule")).toBe("Missing rule");
+    expect(humanizeReceiptVerb("action.recorded")).toEqual({ label: "Logged", tone: "neutral" });
+    expect(humanizeReceiptVerb("action.approved")).toEqual({ label: "Approved", tone: "ok" });
+    expect(
+      humanizeReceiptDetails("action.recorded", { policyReason: "unmanaged_action_observed" }),
+    ).toEqual([]);
+    expect(
+      humanizeReceiptDetails("action.proposed", {
+        decision: "require_approval",
+        policyReason: "exceeds_max_amount_cap",
+      }),
+    ).toEqual(["Approval required", "Over per-action limit"]);
+
+    const baseEntry = {
+      actionId: "act_1",
+      action: "cli.bash",
+      target: "repo",
+      agentId: "agt_1",
+      agentName: "studio",
+      runId: null,
+      attestation: "agent_reported" as const,
+      rationale: null,
+      trace: null,
+      outcome: null,
+      channel: "cockpit" as const,
+      source: "feedback" as const,
+      createdAt: "2026-12-20T12:00:00.000Z",
+    };
+    const grouped = summarizeFeedback([
+      { ...baseEntry, id: "fb_1", signal: "reinforce", reasonCode: null, note: null },
+      { ...baseEntry, id: "fb_2", signal: "reinforce", reasonCode: null, note: null },
+      { ...baseEntry, id: "fb_3", signal: "reinforce", reasonCode: null, note: null },
+      {
+        ...baseEntry,
+        id: "fb_4",
+        signal: "correct",
+        reasonCode: "missing_business_rule",
+        note: "Check spend cap",
+      },
+    ]);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toMatchObject({ signal: "reinforce", label: "Good call", count: 3 });
+    expect(grouped[1]).toMatchObject({
+      signal: "correct",
+      label: "Needs change · Missing rule · Check spend cap",
+      count: 1,
+    });
+  });
+
+  it("keeps Cockpit UI pages free of em dashes, arrows, and robotic jargon", () => {
+    for (const file of [
+      "src/app/layout.tsx",
+      "src/components/nav.tsx",
+      "src/app/requests/page.tsx",
+      "src/app/activity/page.tsx",
+      "src/app/brief/page.tsx",
+      "src/app/ledger/page.tsx",
+      "src/app/controls/page.tsx",
+      "src/app/sign-in/sign-in-form.tsx",
+      "src/lib/format.ts",
+      "src/lib/impact-preview.ts",
+    ]) {
+      const src = readFileSync(join(cockpitRoot, file), "utf8");
+      expect(src, file).not.toMatch(/[—–→…]/);
+      expect(src, file).not.toMatch(/\(receipted\)|\(fail-closed\)|RL\/eval|cryptographic proof/i);
+    }
   });
 });

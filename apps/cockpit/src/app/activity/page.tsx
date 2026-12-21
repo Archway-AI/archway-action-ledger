@@ -6,11 +6,18 @@ import { Badge, Button, Card, CardContent, Input } from "@archwayai/ui/ui";
 import {
   cockpitApi,
   type CockpitAction,
-  type CockpitAttestation,
   type CockpitFeedbackEntry,
   type CockpitFeedbackReasonCode,
   type CockpitFeedbackSignal,
 } from "../../lib/api";
+import {
+  formatShortTimestamp,
+  humanizeAttestation,
+  humanizeFeedbackSignal,
+  humanizeStatus,
+  statusBadgeTone,
+  summarizeFeedback,
+} from "../../lib/format";
 import { extractSafeEvidence, humanizePolicyReason, safeTraceUrl } from "../../lib/impact-preview";
 import {
   ORG_CHANGE_EVENT,
@@ -27,22 +34,24 @@ const REASON_CHIPS: readonly {
   readonly code: CockpitFeedbackReasonCode;
   readonly label: string;
 }[] = [
-  { code: "great_judgment", label: "Great judgment" },
+  { code: "great_judgment", label: "Good judgment" },
   { code: "outcome_confirmed", label: "Outcome confirmed" },
   { code: "missing_business_rule", label: "Missing rule" },
-  { code: "wrong_judgment", label: "Wrong judgment" },
+  { code: "wrong_judgment", label: "Wrong call" },
   { code: "wrong_tone_or_creative", label: "Wrong tone" },
   { code: "bad_or_stale_data", label: "Stale data" },
-  { code: "timing_only", label: "Timing only" },
+  { code: "timing_only", label: "Wrong timing" },
 ];
 
-function attestationBadge(attestation: CockpitAttestation | undefined): {
-  label: string;
-  tone: "ok" | "neutral" | "warn";
-} {
-  if (attestation === "warrant_governed") return { label: "Warrant-gated", tone: "ok" };
-  if (attestation === "policy_auto") return { label: "Policy auto", tone: "neutral" };
-  return { label: "Observed hook", tone: "warn" };
+const ROUTINE_STATUSES = new Set(["recorded", "succeeded", "unknown", "positive"]);
+
+function shouldShowPolicyReason(action: CockpitAction): boolean {
+  if (!action.policyReason) return false;
+  if (action.policyReason === "unmanaged_action_observed") return false;
+  if (action.policyReason === "policy_auto_allowed" && action.attestation === "policy_auto") {
+    return false;
+  }
+  return true;
 }
 
 export default function ActivityPage() {
@@ -87,7 +96,7 @@ export default function ActivityPage() {
       }
       setFeedbackByAction(grouped);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load activity");
+      setError(err instanceof Error ? err.message : "Could not load activity");
     }
   }, [filter]);
 
@@ -111,10 +120,10 @@ export default function ActivityPage() {
     try {
       setError(null);
       await cockpitApi.submitFeedback(orgId, actionId, { signal });
-      setFlash(`Recorded ${signal} signal (receipted).`);
+      setFlash("Saved feedback.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to record feedback");
+      setError(err instanceof Error ? err.message : "Could not save feedback");
     }
   }
 
@@ -130,23 +139,20 @@ export default function ActivityPage() {
       setCoachingId(null);
       setCoachReason(undefined);
       setCoachNote("");
-      setFlash(`Saved ${coachSignal} direction (receipted and available to agent hooks).`);
+      setFlash("Saved feedback.");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save feedback");
+      setError(err instanceof Error ? err.message : "Could not save feedback");
     }
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">
-            Activity &amp; review
-          </h1>
-          <p className="text-sm text-ds-muted">
-            Review what agents did, why, and the outcomes — reinforce good calls or leave optional
-            direction for future runs.
+          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Activity</h1>
+          <p className="mt-0.5 text-sm text-ds-muted">
+            Recent agent actions, outcomes, and your feedback.
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={() => void load()}>
@@ -157,11 +163,11 @@ export default function ActivityPage() {
       <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter agent activity">
         {(
           [
-            ["all", "All activity"],
-            ["agent_reported", "Observed hooks"],
-            ["policy_auto", "Policy auto"],
-            ["warrant_governed", "Warrant-gated"],
-            ["violations", "Policy alerts"],
+            ["all", "All"],
+            ["agent_reported", "Observed"],
+            ["policy_auto", "Auto-allowed"],
+            ["warrant_governed", "Gated"],
+            ["violations", "Alerts"],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -184,11 +190,11 @@ export default function ActivityPage() {
       {flash ? <p className="text-xs font-medium text-ds-success">{flash}</p> : null}
       {error ? (
         <p className="text-sm text-ds-danger">
-          {error} —{" "}
+          {error}.{" "}
           <a href="/sign-in" className="underline">
-            Sign in first
-          </a>
-          .
+            Sign in
+          </a>{" "}
+          to continue.
         </p>
       ) : null}
 
@@ -196,18 +202,24 @@ export default function ActivityPage() {
         {actions.length === 0 ? (
           <Card>
             <CardContent className="py-10 text-center text-sm text-ds-muted">
-              No agent activity in this view yet. Hook an agent via{" "}
+              No activity here yet. Connect an agent with{" "}
               <code className="aui-mono">action-ledger hook install claude-code</code> or{" "}
               <code className="aui-mono">ledger.record()</code>.
             </CardContent>
           </Card>
         ) : (
           actions.map((a) => {
-            const att = attestationBadge(a.attestation);
+            const att = humanizeAttestation(a.attestation);
             const traceHref = safeTraceUrl(a);
             const evidence = extractSafeEvidence(a);
-            const items = feedbackByAction[a.id] ?? [];
+            const groupedFeedback = summarizeFeedback(feedbackByAction[a.id] ?? []);
             const isCoaching = coachingId === a.id;
+            const effectiveStatus =
+              a.status === "outcome_unknown" ? "outcome_unknown" : (a.outcome?.status ?? a.status);
+            const showStatusBadge = !ROUTINE_STATUSES.has(effectiveStatus);
+            const title = a.summary ?? `${a.action} on ${a.target}`;
+            const showTarget = Boolean(a.target) && !title.includes(a.target);
+            const showReason = shouldShowPolicyReason(a);
 
             return (
               <Card
@@ -216,24 +228,36 @@ export default function ActivityPage() {
               >
                 <CardContent className="flex min-w-0 flex-col gap-3 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-ds-muted">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <div className="break-words text-sm font-semibold text-ds-foreground">
+                        {title}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ds-muted">
                         <Badge tone={att.tone}>{att.label}</Badge>
                         {a.policyViolation ? <Badge tone="err">Policy alert</Badge> : null}
-                        <Badge tone="neutral">{a.outcome?.status ?? a.status}</Badge>
-                        <span className="aui-mono break-all">{a.action}</span>
-                        <span>·</span>
+                        {showStatusBadge ? (
+                          <Badge tone={statusBadgeTone(effectiveStatus)}>
+                            {humanizeStatus(effectiveStatus)}
+                          </Badge>
+                        ) : null}
                         <span className="break-all">{a.agentName ?? a.agentId}</span>
-                      </div>
-                      <div className="break-words text-sm font-semibold text-ds-foreground">
-                        {a.summary ?? `${a.action} on ${a.target}`}
-                      </div>
-                      <div className="break-words text-xs text-ds-muted">
-                        Target: <span className="aui-mono break-all">{a.target}</span> ·{" "}
-                        {humanizePolicyReason(a.policyReason)}
+                        <span>·</span>
+                        <span className="aui-mono break-all">{a.action}</span>
+                        {showTarget ? (
+                          <>
+                            <span>·</span>
+                            <span className="aui-mono break-all">{a.target}</span>
+                          </>
+                        ) : null}
+                        {showReason ? (
+                          <>
+                            <span>·</span>
+                            <span>{humanizePolicyReason(a.policyReason)}</span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 text-xs text-ds-muted">
+                    <div className="flex shrink-0 items-center gap-3 text-xs text-ds-muted">
                       {traceHref ? (
                         <a
                           href={traceHref}
@@ -241,21 +265,15 @@ export default function ActivityPage() {
                           rel="noreferrer"
                           className="font-medium underline hover:text-ds-foreground"
                         >
-                          Open trace →
+                          Open trace
                         </a>
                       ) : null}
-                      <span className="aui-num">
-                        {new Date(a.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
+                      <span className="aui-num">{formatShortTimestamp(a.createdAt)}</span>
                     </div>
                   </div>
 
                   {a.rationale ? (
-                    <p className="rounded-md bg-ds-subtle px-3 py-2 text-xs text-ds-foreground">
-                      <span className="font-semibold text-ds-muted">Why: </span>
+                    <p className="border-l-2 border-ds-line pl-3 text-xs break-words text-ds-muted">
                       {a.rationale}
                     </p>
                   ) : null}
@@ -263,17 +281,14 @@ export default function ActivityPage() {
                   {evidence ? <EvidenceThumb {...evidence} className="max-h-44 max-w-xs" /> : null}
 
                   {a.outcome?.summary ? (
-                    <p className="text-xs text-ds-muted">
-                      <span className="font-semibold">Outcome: </span>
-                      {a.outcome.summary}
-                    </p>
+                    <p className="text-xs break-words text-ds-muted">{a.outcome.summary}</p>
                   ) : null}
 
-                  {items.length > 0 ? (
+                  {groupedFeedback.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
-                      {items.map((fb) => (
+                      {groupedFeedback.map((fb) => (
                         <Badge
-                          key={fb.id}
+                          key={fb.key}
                           tone={
                             fb.signal === "reinforce"
                               ? "ok"
@@ -282,47 +297,45 @@ export default function ActivityPage() {
                                 : "neutral"
                           }
                         >
-                          {fb.signal}
-                          {fb.reasonCode ? ` · ${fb.reasonCode}` : ""}
-                          {fb.note ? `: ${fb.note.slice(0, 60)}` : ""}
+                          {fb.count > 1 ? `${fb.label} x${fb.count}` : fb.label}
                         </Badge>
                       ))}
                     </div>
                   ) : null}
 
-                  <div className="flex flex-wrap items-center gap-2 border-t border-ds-line pt-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-ds-line pt-2.5">
                     <Button
                       size="sm"
                       variant="secondary"
                       onClick={() => void quickFeedback(a.id, "reinforce")}
                     >
-                      Reinforce (+)
+                      Good call
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => {
-                        setCoachingId(isCoaching ? null : a.id);
+                        setCoachingId(isCoaching && coachSignal === "direct" ? null : a.id);
                         setCoachSignal("direct");
                       }}
                     >
-                      Direct
+                      Guide
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => {
-                        setCoachingId(isCoaching ? null : a.id);
+                        setCoachingId(isCoaching && coachSignal === "correct" ? null : a.id);
                         setCoachSignal("correct");
                       }}
                     >
-                      Correct (-)
+                      Needs change
                     </Button>
                     <a
                       href={withOrgParam(`/requests?action=${encodeURIComponent(a.id)}`, orgId)}
                       className="ml-auto text-xs text-ds-muted underline hover:text-ds-foreground"
                     >
-                      Inspect →
+                      Details
                     </a>
                   </div>
 
@@ -337,14 +350,14 @@ export default function ActivityPage() {
                             className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                               coachSignal === sig
                                 ? "border-ds-foreground bg-ds-foreground text-ds-card"
-                                : "border-ds-line bg-ds-card text-ds-muted"
+                                : "border-ds-line bg-ds-card text-ds-muted hover:text-ds-foreground"
                             }`}
                           >
-                            {sig}
+                            {humanizeFeedbackSignal(sig)}
                           </button>
                         ))}
                         <span className="ml-1 text-xs text-ds-muted">
-                          Optional reason &amp; direction (never required):
+                          Reason and note are optional.
                         </span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -358,7 +371,7 @@ export default function ActivityPage() {
                             className={`rounded-full border px-2.5 py-0.5 text-xs ${
                               coachReason === chip.code
                                 ? "border-ds-accent bg-ds-accent-soft text-ds-accent"
-                                : "border-ds-line bg-ds-card text-ds-muted"
+                                : "border-ds-line bg-ds-card text-ds-muted hover:text-ds-foreground"
                             }`}
                           >
                             {chip.label}
@@ -367,8 +380,8 @@ export default function ActivityPage() {
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <Input
-                          aria-label="Direction or note for future runs (optional)"
-                          placeholder="Optional: what should the agent do differently next time?"
+                          aria-label="Optional note for future runs"
+                          placeholder="Optional note on what to do next time"
                           value={coachNote}
                           onChange={(e) => setCoachNote(e.target.value)}
                           className="min-w-0 flex-1"
@@ -378,7 +391,7 @@ export default function ActivityPage() {
                           variant="primary"
                           onClick={() => void submitDetailedFeedback(a.id)}
                         >
-                          Save feedback
+                          Save
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => setCoachingId(null)}>
                           Cancel
