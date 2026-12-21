@@ -221,6 +221,12 @@ export function summarizeFeedback(items: readonly CockpitFeedbackEntry[]): Group
   return Array.from(grouped.values());
 }
 
+export function formatSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 export function formatShortTimestamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;

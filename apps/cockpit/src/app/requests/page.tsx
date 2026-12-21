@@ -12,6 +12,7 @@ import {
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@archwayai/ui/ui";
 import { ACTION_LEDGER_URL, cockpitApi, type CockpitAction } from "../../lib/api";
 import {
+  formatSentence,
   humanizeAttestation,
   humanizeRisk,
   humanizeStatus,
@@ -274,7 +275,7 @@ export default function RequestsPage() {
       {error ? (
         <Card>
           <CardContent className="pt-4 text-sm text-ds-danger">
-            {error}.{" "}
+            {formatSentence(error)}{" "}
             <a href="/sign-in" className="underline">
               Sign in
             </a>{" "}
