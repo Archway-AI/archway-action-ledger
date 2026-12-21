@@ -1470,5 +1470,316 @@ describe.skipIf(!TEST_DATABASE_URL)(
         expect(idxNames.has(expectedIdx)).toBe(true);
       }
     });
+
+    it("claims single-use pre-flight lease atomically (approved -> executing) to prevent double side effects", async () => {
+      const propRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${orgA.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": "lease-race-1",
+        },
+        body: JSON.stringify({
+          action: "gorgias.tag.add",
+          target: "ticket:lease-1",
+          input: { tag: "priority" },
+        }),
+      });
+      expect(propRes.status).toBe(200);
+      const { action, warrant } = (await propRes.json()) as {
+        action: { id: string; status: string };
+        warrant: string;
+      };
+      expect(action.status).toBe("approved");
+
+      const [v1, v2] = await Promise.all([
+        app.request("/v1/warrants/verify", {
+          method: "POST",
+          headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ warrant }),
+        }),
+        app.request("/v1/warrants/verify", {
+          method: "POST",
+          headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ warrant }),
+        }),
+      ]);
+      const statuses = [v1.status, v2.status].toSorted((a, b) => a - b);
+      expect(statuses).toEqual([200, 409]);
+      const rejectedBody = (await (v1.status === 409 ? v1 : v2).json()) as { code: string };
+      expect(rejectedBody.code).toBe("warrant_already_executing");
+
+      const pollWhileExecuting = await app.request(`/v1/actions/${action.id}`, {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(pollWhileExecuting.status).toBe(200);
+      const polledJson = (await pollWhileExecuting.json()) as {
+        action: { status: string };
+        warrant?: string;
+      };
+      expect(polledJson.action.status).toBe("executing");
+      expect(polledJson.warrant).toBeUndefined();
+
+      const compRes = await app.request(`/v1/actions/${action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant, outcome: "succeeded", providerRef: "tag_lease_1" }),
+      });
+      expect(compRes.status).toBe(200);
+      expect(((await compRes.json()) as { action: { status: string } }).action.status).toBe(
+        "succeeded",
+      );
+    });
+
+    it("freezes Slack card immediately if Cockpit decides while postApprovalCard is in flight", async () => {
+      let releasePost!: () => void;
+      let postedReady!: () => void;
+      const postedPromise = new Promise<void>((r) => {
+        postedReady = r;
+      });
+      const gatePromise = new Promise<void>((r) => {
+        releasePost = r;
+      });
+      let raceFrozenCount = 0;
+      const racingSlack: SlackNotifier = {
+        async postApprovalCard({ channelId }) {
+          postedReady();
+          await gatePromise;
+          return { channel: channelId, ts: "1765000000.009999" };
+        },
+        async updateDecisionCard(params) {
+          if (params.ts === "1765000000.009999") raceFrozenCount++;
+        },
+      };
+      const raceService = createActionLedgerService({
+        pool,
+        auth,
+        warrantSecret: WARRANT_SECRET,
+        cockpitOrigin: COCKPIT_ORIGIN,
+        slack: racingSlack,
+        now: () => fakeNow,
+      });
+      const raceApp = createApp({
+        auth,
+        service: raceService,
+        origin: "http://localhost:4100",
+        cockpitOrigin: COCKPIT_ORIGIN,
+        slackSigningSecret: SLACK_SECRET,
+      });
+
+      const proposePromise = raceApp.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:slack-race-1",
+          input: { body: "Race test" },
+        }),
+      });
+      await postedPromise;
+
+      const listRes = await raceApp.request(
+        `/v1/orgs/${orgA.orgId}/actions?status=pending_approval`,
+        { headers: { cookie: orgA.cookie } },
+      );
+      const pending = (
+        (await listRes.json()) as {
+          actions: Array<{ id: string; target: string; payloadSha256: string }>;
+        }
+      ).actions.find((a) => a.target === "ticket:slack-race-1");
+      expect(pending).toBeDefined();
+
+      const decideRes = await raceApp.request(
+        `/v1/orgs/${orgA.orgId}/actions/${pending!.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "approve", payloadSha256: pending!.payloadSha256 }),
+        },
+      );
+      expect(decideRes.status).toBe(200);
+      expect(raceFrozenCount).toBe(0);
+
+      releasePost();
+      const proposeRes = await proposePromise;
+      expect(proposeRes.status).toBe(202);
+      expect(raceFrozenCount).toBe(1);
+    });
+
+    it("enforces auto-demotion in al_policies on rollback and >15% drift without demoting sibling wildcard actions", async () => {
+      const polRes = await app.request(`/v1/orgs/${orgA.orgId}/policy`, {
+        method: "PUT",
+        headers: {
+          cookie: orgA.cookie,
+          origin: COCKPIT_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          rules: [
+            {
+              action: "demote.*",
+              mode: "auto",
+              maxAmountCents: 5000,
+              dailyCapCents: 50000,
+            },
+            { action: "*", mode: "require_approval" },
+          ],
+        }),
+      });
+      expect(polRes.status).toBe(200);
+
+      const firstAuto = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "demote.refund",
+          target: "order:demote-1",
+          amountCents: 1000,
+          currency: "USD",
+          input: { orderId: "demote-1" },
+        }),
+      });
+      expect(firstAuto.status).toBe(200);
+      const firstJson = (await firstAuto.json()) as {
+        action: { id: string; status: string };
+        warrant: string;
+      };
+      expect(firstJson.action.status).toBe("approved");
+
+      const comp = await app.request(`/v1/actions/${firstJson.action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: firstJson.warrant, outcome: "succeeded" }),
+      });
+      expect(comp.status).toBe(200);
+
+      const rollbackRes = await app.request(`/v1/actions/${firstJson.action.id}/outcome`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ status: "reverted", summary: "Chargeback reversed refund" }),
+      });
+      expect(rollbackRes.status).toBe(200);
+
+      const afterDemote = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "demote.refund",
+          target: "order:demote-2",
+          amountCents: 1000,
+          currency: "USD",
+          input: { orderId: "demote-2" },
+        }),
+      });
+      expect(afterDemote.status).toBe(202);
+      const afterDemoteJson = (await afterDemote.json()) as {
+        action: { status: string };
+        warrant?: string;
+      };
+      expect(afterDemoteJson.action.status).toBe("pending_approval");
+      expect(afterDemoteJson.warrant).toBeUndefined();
+
+      const siblingAuto = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "demote.tag",
+          target: "order:demote-3",
+          amountCents: 500,
+          currency: "USD",
+          input: { tag: "ok" },
+        }),
+      });
+      expect(siblingAuto.status).toBe(200);
+      const siblingJson = (await siblingAuto.json()) as {
+        action: { id: string };
+        warrant: string;
+      };
+
+      for (let i = 0; i < 4; i++) {
+        const okFb = await app.request(
+          `/v1/orgs/${orgA.orgId}/actions/${siblingJson.action.id}/feedback`,
+          {
+            method: "POST",
+            headers: {
+              cookie: orgA.cookie,
+              origin: COCKPIT_ORIGIN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ signal: "reinforce" }),
+          },
+        );
+        expect(okFb.status).toBe(201);
+      }
+
+      const driftFb = await app.request(
+        `/v1/orgs/${orgA.orgId}/actions/${siblingJson.action.id}/feedback`,
+        {
+          method: "POST",
+          headers: {
+            cookie: orgA.cookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            signal: "correct",
+            reasonCode: "wrong_judgment",
+            note: "Drifted past 15% threshold (1/5 = 20%)",
+          }),
+        },
+      );
+      expect(driftFb.status).toBe(201);
+
+      const siblingAfterDrift = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "demote.tag",
+          target: "order:demote-4",
+          amountCents: 500,
+          currency: "USD",
+          input: { tag: "ok2" },
+        }),
+      });
+      expect(siblingAfterDrift.status).toBe(202);
+      expect(
+        ((await siblingAfterDrift.json()) as { action: { status: string } }).action.status,
+      ).toBe("pending_approval");
+
+      const receiptsAfter = await app.request(
+        `/v1/orgs/${orgA.orgId}/receipts?limit=500&verify=true`,
+        {
+          headers: { cookie: orgA.cookie },
+        },
+      );
+      expect(receiptsAfter.status).toBe(200);
+      const receiptsJson = (await receiptsAfter.json()) as {
+        receipts: Array<{ verb: string; actorId: string; body: Record<string, unknown> }>;
+        verification: { ok: boolean };
+      };
+      expect(receiptsJson.verification.ok).toBe(true);
+      expect(
+        receiptsJson.receipts.some(
+          (r) =>
+            r.verb === "policy.updated" &&
+            r.actorId === "action-ledger.autonomy" &&
+            r.body["demotedAction"] === "demote.refund" &&
+            r.body["reason"] === "rollback_detected",
+        ),
+      ).toBe(true);
+      expect(
+        receiptsJson.receipts.some(
+          (r) =>
+            r.verb === "policy.updated" &&
+            r.actorId === "action-ledger.autonomy" &&
+            r.body["demotedAction"] === "demote.tag" &&
+            r.body["reason"] === "drift_threshold_exceeded",
+        ),
+      ).toBe(true);
+    });
   },
 );

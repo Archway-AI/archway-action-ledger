@@ -42,12 +42,15 @@ SlackPostCard ==
   /\ slackCard' = "live"
   /\ UNCHANGED <<status, slackRefSaved, slackUpdatePending, decisionCount, verdict, decidedBy, rejectedClicks>>
 
-\* 2. proposeAction runs a separate tx to persist slack_channel & slack_ts (service.ts:897).
+\* 2. proposeAction runs a separate tx to persist slack_channel & slack_ts (service.ts).
+\* Checks RETURNING status: if already decided while postApprovalCard was in flight,
+\* queues chat.update immediately so no live Slack card is ever orphaned.
 SaveSlackCardRef ==
   /\ slackCard = "live"
   /\ ~slackRefSaved
   /\ slackRefSaved' = TRUE
-  /\ UNCHANGED <<status, slackCard, slackUpdatePending, decisionCount, verdict, decidedBy, rejectedClicks>>
+  /\ slackUpdatePending' = IF status \in {"approved", "denied"} THEN TRUE ELSE slackUpdatePending
+  /\ UNCHANGED <<status, slackCard, decisionCount, verdict, decidedBy, rejectedClicks>>
 
 \* 3. Human decides in Cockpit (service.ts: decideAction channel = "cockpit").
 \* Queues chat.update ONLY if row.slack_channel and row.slack_ts were already saved.

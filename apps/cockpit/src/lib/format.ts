@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = {
   expired: "Expired",
   reconciled: "Resolved",
   approved: "Approved",
+  executing: "Running",
   unknown: "Unknown",
   positive: "Succeeded",
   negative: "Failed",

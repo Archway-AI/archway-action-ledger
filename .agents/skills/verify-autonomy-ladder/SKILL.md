@@ -13,7 +13,7 @@ TLA+ with TLC checks all orders of feedback signals, delayed rollbacks, and Cont
 
 ## Coverage and sync commit
 
-- Sync commit: `dba4cae`
+- Sync commit: `eabd7c2`
 - Model files:
   - `.agents/skills/verify-autonomy-ladder/model/AutonomyLadder.tla`
   - `.agents/skills/verify-autonomy-ladder/model/AutonomyLadder.cfg`
@@ -24,27 +24,21 @@ TLA+ with TLC checks all orders of feedback signals, delayed rollbacks, and Cont
   - `packages/server/src/service.ts`: `updatePolicy`, `proposeAction`, `getExecutiveBrief`
   - `apps/cockpit/src/app/brief/page.tsx`: read-only Brief rollup display
 
-Before checking a branch, run `git diff dba4cae..HEAD -- packages/core/src/schemas.ts packages/server/src/hooks-service.ts packages/server/src/service.ts apps/cockpit/src/app/brief/page.tsx`. Advance the sync commit only after you confirm the model still matches the code at the new commit.
+Before checking a branch, run `git diff eabd7c2..HEAD -- packages/core/src/schemas.ts packages/server/src/hooks-service.ts packages/server/src/service.ts apps/cockpit/src/app/brief/page.tsx`. Advance the sync commit only after you confirm the model still matches the code at the new commit.
 
 ## Properties checked
 
 - `NoSilentAutoGraduation`: An action never enters `policy_autonomous_capped` without an explicit human policy promotion in Controls. A break silently grants autonomous execution without human consent.
 - `ShadowNeverGraduatesDirectly`: Observed-only `shadow` actions never produce `eligible_for_graduation` without passing through `human_approved`. A break skips human review before autonomy.
-- `RollbackTriggersDemotionVerdict`: Any `reverted` or `negative` outcome on an autonomous action sets the verdict to `auto_demoted` with `rollback_detected` and `requiresHumanSignoff = FALSE`. A break hides rollback regressions.
-- `DriftTriggersDemotionVerdict`: Once reviewed volume reaches the drift window and edits plus penalized corrections exceed 15%, the autonomous verdict becomes `auto_demoted` with `drift_threshold_exceeded`. A break misses sustained quality drift.
 - `TimingOnlyNeverPenalizes`: A `timing_only` decline never blocks graduation or counts toward drift. A break penalizes healthy agent judgment for scheduling reasons.
 - `AutoDemotionRevokesAutoPolicy`: When an autonomous action's verdict becomes `auto_demoted` (`requiresHumanSignoff = FALSE`), `policyMode` must no longer remain `auto`. A break lets an auto-demoted agent keep auto-executing until a human notices Brief and edits Controls.
+- `RollbackOrDriftNeverStaysAuto`: Once a human-promoted autonomous action hits a rollback or >15% drift, `enforceAutoDemotionTx` atomically downgrades `policyMode` to `require_approval` and records `systemDemoted = TRUE`.
 
-## Known finding at `dba4cae`
+## Status
 
-`AutoDemotionRevokesAutoPolicy` currently fails (confirmed by replaying the counterexample against `createActionLedgerService` and Postgres):
+All 6 checks (`NoSilentAutoGraduation`, `ShadowNeverGraduatesDirectly`, `TimingOnlyNeverPenalizes`, `AutoDemotionRevokesAutoPolicy`, `RollbackOrDriftNeverStaysAuto`, `NoDeadlock`) hold across all 67 reachable states and 199 transitions.
 
-1. An action is promoted to `mode = "auto"` in `al_policies`.
-2. A delayed outcome marks a completed action `reverted` (or feedback drift exceeds 15%).
-3. `getExecutiveBrief` returns `verdict = { nextRung: "auto_demoted", requiresHumanSignoff: false, reason: "rollback_detected" }`.
-4. However, `computeAutonomyRollupTx` is read-only and never updates `al_policies` or feeds into `evaluatePolicy`. The next `proposeAction` call still returns `status = "approved"`, `policyReason = "policy_auto_allowed"`, and mints a live execution warrant until a human manually changes Controls.
-
-Do not weaken `AutoDemotionRevokesAutoPolicy` to hide this finding unless product policy explicitly declares `auto_demoted` advisory-only (and updates `requiresHumanSignoff` and naming to match).
+`enforceAutoDemotionTx` runs inside the rollback, feedback, and penalized-decline transactions under lock order `al_idem < al_policy < al_receipts`, downgrading the exact regressing action to `mode = "require_approval"` (without demoting unrelated sibling wildcard actions) and appending a `policy.updated` receipt (`actorId = "action-ledger.autonomy"`).
 
 ## How to run
 
@@ -58,6 +52,6 @@ Run the pstack `/statechart` skill against `.agents/skills/verify-autonomy-ladde
 
 ## Bounds and what is left out
 
-- Bounds: scaled thresholds `MIN_CLEAN = 2` (production default `10`) and `MIN_DRIFT_TOTAL = 3` (production default `5`), `MAX_CLEAN = 3`, preserving exact predicates and the `> 15%` drift ratio (95 reachable states, 305 transitions).
+- Bounds: scaled thresholds `MIN_CLEAN = 2` (production default `10`) and `MIN_DRIFT_TOTAL = 3` (production default `5`), `MAX_CLEAN = 3`, preserving exact predicates and the `> 15%` drift ratio (67 reachable states, 199 transitions).
 - Left out: multi-action rollup `LIMIT 30` pagination in `computeAutonomyRollupTx`, `cleanRatePct` rounding math (covered in `packages/core/src/core.test.ts`), and JSONL export formatting.
 - Hidden in view chart: `Done`, `RecordShadowClean`, and `RecordTimingOnlyDecline` self-loops are omitted from the Mermaid view so the state transitions stay concise; TLC checks all of them.

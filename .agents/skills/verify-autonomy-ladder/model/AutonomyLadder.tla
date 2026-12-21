@@ -1,13 +1,13 @@
 ---- MODULE AutonomyLadder ----
 (*
  * Formal model of per-(agent, action) feedback, delayed outcome rollbacks,
- * drift thresholds, and autonomy graduation / auto-demotion.
+ * drift thresholds, and enforced autonomy graduation / auto-demotion.
  *
  * Faithful to:
  *   - packages/core/src/schemas.ts (evaluateAutonomyTransition, summarizeAgentAutonomy)
- *   - packages/server/src/hooks-service.ts (computeAutonomyRollupTx, recordFeedback,
- *       updateActionOutcome)
- *   - packages/server/src/service.ts (updatePolicy)
+ *   - packages/server/src/hooks-service.ts (enforceAutoDemotionTx, computeAutonomyRollupTx,
+ *       recordFeedback, updateActionOutcome, recordAction)
+ *   - packages/server/src/service.ts (updatePolicy, decideAction)
  *   - apps/cockpit/src/app/brief/page.tsx (read-only Brief, promotion only via Controls)
  *
  * Scaled thresholds (preserving exact transition predicates):
@@ -26,11 +26,14 @@ VARIABLES
   penalized,        \* 0..1: penalized declines + corrections (excluding timing_only)
   timingOnly,       \* 0..1: timing_only declines (never penalize)
   rollbacks,        \* 0..1: reverted or negative outcomes
-  promotedByHuman   \* BOOLEAN: human explicitly saved policy mode = "auto" in Controls
+  promotedByHuman,  \* BOOLEAN: human explicitly saved policy mode = "auto" in Controls
+  systemDemoted     \* BOOLEAN: enforceAutoDemotionTx downgraded auto policy on rollback or drift
 
-vars == <<policyMode, observedOnly, clean, edits, penalized, timingOnly, rollbacks, promotedByHuman>>
+vars == <<
+  policyMode, observedOnly, clean, edits, penalized,
+  timingOnly, rollbacks, promotedByHuman, systemDemoted
+>>
 
-\* Matches hooks-service.ts:139-143
 CurrentRung ==
   IF policyMode = "auto" THEN "policy_autonomous_capped"
   ELSE IF observedOnly /\ policyMode # "require_approval" THEN "shadow"
@@ -38,7 +41,10 @@ CurrentRung ==
 
 TotalReviewed == clean + edits + penalized
 
-\* Matches schemas.ts:273-315 (evaluateAutonomyTransition)
+WouldAutoDemote(pm, c, e, p, r) ==
+  /\ pm = "auto"
+  /\ (r > 0 \/ ((c + e + p) >= MIN_DRIFT_TOTAL /\ (e + p) * 100 > 15 * (c + e + p)))
+
 VerdictNextRung ==
   IF CurrentRung = "policy_autonomous_capped" THEN
     IF rollbacks > 0 THEN "auto_demoted"
@@ -72,54 +78,62 @@ Init ==
   /\ timingOnly = 0
   /\ rollbacks = 0
   /\ promotedByHuman = FALSE
+  /\ systemDemoted = FALSE
 
-\* Agent runs observed hook in shadow mode (stays observedOnly until governed approval rule added).
 RecordShadowClean ==
   /\ CurrentRung = "shadow"
   /\ clean < MIN_CLEAN
   /\ clean' = clean + 1
-  /\ UNCHANGED <<policyMode, observedOnly, edits, penalized, timingOnly, rollbacks, promotedByHuman>>
+  /\ UNCHANGED <<policyMode, observedOnly, edits, penalized, timingOnly, rollbacks, promotedByHuman, systemDemoted>>
 
-\* Admin switches action from shadow observation to require_approval governance in Controls.
 EnableHumanApprovalGate ==
   /\ policyMode = "none"
   /\ policyMode' = "require_approval"
   /\ observedOnly' = FALSE
-  /\ UNCHANGED <<clean, edits, penalized, timingOnly, rollbacks, promotedByHuman>>
+  /\ UNCHANGED <<clean, edits, penalized, timingOnly, rollbacks, promotedByHuman, systemDemoted>>
 
-\* Human approves or reinforces ("Good call").
 RecordCleanSignal ==
   /\ CurrentRung \in {"human_approved", "policy_autonomous_capped"}
   /\ clean < MAX_CLEAN
   /\ clean' = clean + 1
-  /\ UNCHANGED <<policyMode, observedOnly, edits, penalized, timingOnly, rollbacks, promotedByHuman>>
+  /\ UNCHANGED <<policyMode, observedOnly, edits, penalized, timingOnly, rollbacks, promotedByHuman, systemDemoted>>
 
-\* Human declines with reason = "timing_only" (excluded from penalized count).
 RecordTimingOnlyDecline ==
   /\ CurrentRung = "human_approved"
   /\ timingOnly = 0
   /\ timingOnly' = 1
-  /\ UNCHANGED <<policyMode, observedOnly, clean, edits, penalized, rollbacks, promotedByHuman>>
+  /\ UNCHANGED <<policyMode, observedOnly, clean, edits, penalized, rollbacks, promotedByHuman, systemDemoted>>
 
-\* Human leaves direction ("Guide") or correction ("Needs change").
+\* Human leaves direction ("Guide"). If action is auto and drift exceeds 15%,
+\* enforceAutoDemotionTx atomically reverts policyMode to "require_approval".
 RecordDirection ==
   /\ CurrentRung \in {"human_approved", "policy_autonomous_capped"}
   /\ edits = 0
-  /\ edits' = 1
-  /\ UNCHANGED <<policyMode, observedOnly, clean, penalized, timingOnly, rollbacks, promotedByHuman>>
+  /\ LET demote == WouldAutoDemote(policyMode, clean, 1, penalized, rollbacks) IN
+     /\ edits' = 1
+     /\ policyMode' = IF demote THEN "require_approval" ELSE policyMode
+     /\ systemDemoted' = IF demote THEN TRUE ELSE systemDemoted
+  /\ UNCHANGED <<observedOnly, clean, penalized, timingOnly, rollbacks, promotedByHuman>>
 
+\* Human flags issue ("Needs change"). Atomically demotes auto policy on >15% drift.
 RecordPenalizedCorrection ==
   /\ CurrentRung \in {"human_approved", "policy_autonomous_capped"}
   /\ penalized = 0
-  /\ penalized' = 1
-  /\ UNCHANGED <<policyMode, observedOnly, clean, edits, timingOnly, rollbacks, promotedByHuman>>
+  /\ LET demote == WouldAutoDemote(policyMode, clean, edits, 1, rollbacks) IN
+     /\ penalized' = 1
+     /\ policyMode' = IF demote THEN "require_approval" ELSE policyMode
+     /\ systemDemoted' = IF demote THEN TRUE ELSE systemDemoted
+  /\ UNCHANGED <<observedOnly, clean, edits, timingOnly, rollbacks, promotedByHuman>>
 
-\* Delayed outcome arrives as reverted or negative (hooks-service.ts: updateActionOutcome).
+\* Delayed outcome reports rollback (reverted/negative). enforceAutoDemotionTx
+\* atomically downgrades auto policy to "require_approval" inside the same transaction.
 RecordRollback ==
   /\ CurrentRung = "policy_autonomous_capped"
   /\ rollbacks = 0
   /\ rollbacks' = 1
-  /\ UNCHANGED <<policyMode, observedOnly, clean, edits, penalized, timingOnly, promotedByHuman>>
+  /\ policyMode' = "require_approval"
+  /\ systemDemoted' = TRUE
+  /\ UNCHANGED <<observedOnly, clean, edits, penalized, timingOnly, promotedByHuman>>
 
 \* Human explicitly promotes eligible action to capped autonomous policy in Controls.
 HumanPromoteToAuto ==
@@ -127,17 +141,11 @@ HumanPromoteToAuto ==
   /\ VerdictRequiresSignoff
   /\ policyMode' = "auto"
   /\ promotedByHuman' = TRUE
-  /\ UNCHANGED <<observedOnly, clean, edits, penalized, timingOnly, rollbacks>>
-
-\* Human manually reverts policy back to require_approval in Controls after seeing Review policy.
-HumanDemoteInControls ==
-  /\ policyMode = "auto"
-  /\ VerdictNextRung = "auto_demoted"
-  /\ policyMode' = "require_approval"
-  /\ UNCHANGED <<observedOnly, clean, edits, penalized, timingOnly, rollbacks, promotedByHuman>>
+  /\ UNCHANGED <<observedOnly, clean, edits, penalized, timingOnly, rollbacks, systemDemoted>>
 
 Done ==
-  /\ (VerdictNextRung = "auto_demoted" \/ (policyMode = "require_approval" /\ (rollbacks > 0 \/ edits > 0 \/ penalized > 0)))
+  /\ policyMode = "require_approval"
+  /\ (rollbacks > 0 \/ edits > 0 \/ penalized > 0)
   /\ UNCHANGED vars
 
 Next ==
@@ -149,7 +157,6 @@ Next ==
   \/ RecordPenalizedCorrection
   \/ RecordRollback
   \/ HumanPromoteToAuto
-  \/ HumanDemoteInControls
   \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -162,22 +169,15 @@ NoSilentAutoGraduation ==
 ShadowNeverGraduatesDirectly ==
   (CurrentRung = "shadow") => (VerdictReason # "eligible_for_graduation")
 
-RollbackTriggersDemotionVerdict ==
-  (CurrentRung = "policy_autonomous_capped" /\ rollbacks > 0) =>
-    (VerdictNextRung = "auto_demoted" /\ VerdictReason = "rollback_detected" /\ ~VerdictRequiresSignoff)
-
-DriftTriggersDemotionVerdict ==
-  (CurrentRung = "policy_autonomous_capped" /\ rollbacks = 0 /\ TotalReviewed >= MIN_DRIFT_TOTAL
-   /\ (edits + penalized) * 100 > 15 * TotalReviewed) =>
-    (VerdictNextRung = "auto_demoted" /\ VerdictReason = "drift_threshold_exceeded" /\ ~VerdictRequiresSignoff)
-
 TimingOnlyNeverPenalizes ==
   (CurrentRung = "human_approved" /\ clean >= MIN_CLEAN /\ edits = 0 /\ penalized = 0 /\ rollbacks = 0 /\ timingOnly = 1) =>
     (VerdictReason = "eligible_for_graduation")
 
-\* Checks whether an auto-demotion verdict (requiresHumanSignoff = FALSE) actually
-\* disables policyMode = "auto" without waiting for manual Controls edits.
 AutoDemotionRevokesAutoPolicy ==
   (VerdictNextRung = "auto_demoted") => (policyMode # "auto")
+
+RollbackOrDriftNeverStaysAuto ==
+  (promotedByHuman /\ (rollbacks > 0 \/ (TotalReviewed >= MIN_DRIFT_TOTAL /\ (edits + penalized) * 100 > 15 * TotalReviewed))) =>
+    (policyMode = "require_approval" /\ systemDemoted)
 
 ====
