@@ -539,6 +539,25 @@ describe("apps/cockpit invariants", () => {
     });
   });
 
+  it("formats error sentences without duplicating terminal punctuation", async () => {
+    const { formatSentence } = await import("./lib/format");
+    expect(formatSentence("Authenticated human session required.")).toBe(
+      "Authenticated human session required.",
+    );
+    expect(formatSentence("Authenticated human session required.  ")).toBe(
+      "Authenticated human session required.",
+    );
+    expect(formatSentence("Could not load approvals")).toBe("Could not load approvals.");
+    expect(formatSentence("Session expired!")).toBe("Session expired!");
+    expect(formatSentence("   ")).toBe("");
+
+    for (const file of ["src/app/requests/page.tsx", "src/app/activity/page.tsx"]) {
+      const src = readFileSync(join(cockpitRoot, file), "utf8");
+      expect(src, file).toContain("formatSentence(error)");
+      expect(src, file).not.toContain("{error}.");
+    }
+  });
+
   it("keeps Cockpit UI pages free of em dashes, arrows, and robotic jargon", () => {
     for (const file of [
       "src/app/layout.tsx",

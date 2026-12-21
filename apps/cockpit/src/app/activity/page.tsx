@@ -11,6 +11,7 @@ import {
   type CockpitFeedbackSignal,
 } from "../../lib/api";
 import {
+  formatSentence,
   formatShortTimestamp,
   humanizeAttestation,
   humanizeFeedbackSignal,
@@ -190,7 +191,7 @@ export default function ActivityPage() {
       {flash ? <p className="text-xs font-medium text-ds-success">{flash}</p> : null}
       {error ? (
         <p className="text-sm text-ds-danger">
-          {error}.{" "}
+          {formatSentence(error)}{" "}
           <a href="/sign-in" className="underline">
             Sign in
           </a>{" "}
