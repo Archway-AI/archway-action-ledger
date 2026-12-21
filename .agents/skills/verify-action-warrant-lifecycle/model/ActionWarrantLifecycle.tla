@@ -8,16 +8,16 @@
  *   - packages/core/src/warrant.ts (signWarrant, verifyWarrantToken)
  *   - packages/sdk/src/client.ts (govern)
  *
- * Scope: single action with up to 2 worker execution attempts (representing concurrent
- * workers or retry after a rejected completeAction), optional kill switch toggle,
- * warrant/approval expiry sweep, and human reconciliation.
+ * Scope: single action with up to 2 worker execution attempts, atomic pre-flight execution
+ * lease (approved -> executing under FOR UPDATE), optional kill switch toggle, warrant and
+ * approval expiry sweep, and human reconciliation.
  *)
 EXTENDS Naturals
 
 CONSTANTS MAX_EFFECTS
 
 VARIABLES
-  status,         \* "none" | "pending_approval" | "approved" | "denied" | "succeeded" | "failed" | "outcome_unknown" | "reconciled" | "expired"
+  status,         \* "none" | "pending_approval" | "approved" | "executing" | "denied" | "succeeded" | "failed" | "outcome_unknown" | "reconciled" | "expired"
   warrant,        \* "none" | "open" | "consumed" | "expired"
   authority,      \* "none" | "auto" | "human_approved" | "human_declined"
   killSwitch,     \* BOOLEAN: active org/agent/action kill switch
@@ -62,7 +62,6 @@ ProposeDenied ==
   /\ UNCHANGED <<warrant, authority, killSwitch, worker1, worker2, effectCount, consumedCount>>
 
 \* --- Human decision transitions (service.ts: decideAction) ---
-\* Requires status = "pending_approval", matching payload_sha256, and ~killSwitch for approve.
 
 HumanApprove ==
   /\ status = "pending_approval"
@@ -100,22 +99,24 @@ SweepPendingExpired ==
   /\ UNCHANGED <<warrant, authority, killSwitch, worker1, worker2, effectCount, consumedCount>>
 
 SweepWarrantExpired ==
-  /\ status = "approved"
+  /\ status \in {"approved", "executing"}
   /\ warrant = "open"
   /\ status' = "outcome_unknown"
   /\ warrant' = "expired"
   /\ UNCHANGED <<authority, killSwitch, worker1, worker2, effectCount, consumedCount>>
 
-\* --- Worker pre-flight verify (service.ts: verifyWarrantPreFlight) ---
-\* Faithful to code: read-only SELECT check; does NOT consume warrant or set status = "executing".
+\* --- Worker pre-flight verify & atomic lease claim (service.ts: verifyWarrantPreFlight) ---
+\* Locks al_actions and al_warrants FOR UPDATE; requires status = "approved" and transitions
+\* atomically to "executing" so no second worker can claim the same warrant.
 
 Worker1Verify ==
   /\ worker1 = "idle"
   /\ status = "approved"
   /\ warrant = "open"
   /\ ~killSwitch
+  /\ status' = "executing"
   /\ worker1' = "verified"
-  /\ UNCHANGED <<status, warrant, authority, killSwitch, worker2, effectCount, consumedCount>>
+  /\ UNCHANGED <<warrant, authority, killSwitch, worker2, effectCount, consumedCount>>
 
 Worker2Verify ==
   /\ worker2 = "idle"
@@ -123,8 +124,9 @@ Worker2Verify ==
   /\ status = "approved"
   /\ warrant = "open"
   /\ ~killSwitch
+  /\ status' = "executing"
   /\ worker2' = "verified"
-  /\ UNCHANGED <<status, warrant, authority, killSwitch, worker1, effectCount, consumedCount>>
+  /\ UNCHANGED <<warrant, authority, killSwitch, worker1, effectCount, consumedCount>>
 
 \* --- External provider side effect (sdk/client.ts: govern -> fn(warrant)) ---
 
@@ -143,11 +145,10 @@ Worker2ExecuteEffect ==
   /\ UNCHANGED <<status, warrant, authority, killSwitch, worker1, consumedCount>>
 
 \* --- Atomic warrant consumption (service.ts: completeAction) ---
-\* UPDATE al_warrants SET consumed_at = now() WHERE consumed_at IS NULL AND expires_at > now()
 
 Worker1CompleteSucceeded ==
   /\ worker1 = "ran"
-  /\ status = "approved"
+  /\ status \in {"approved", "executing"}
   /\ warrant = "open"
   /\ ~killSwitch
   /\ status' = "succeeded"
@@ -158,7 +159,7 @@ Worker1CompleteSucceeded ==
 
 Worker1CompleteFailed ==
   /\ worker1 = "ran"
-  /\ status = "approved"
+  /\ status \in {"approved", "executing"}
   /\ warrant = "open"
   /\ ~killSwitch
   /\ status' = "failed"
@@ -169,7 +170,7 @@ Worker1CompleteFailed ==
 
 Worker1CompleteUnknown ==
   /\ worker1 = "ran"
-  /\ status = "approved"
+  /\ status \in {"approved", "executing"}
   /\ warrant = "open"
   /\ ~killSwitch
   /\ status' = "outcome_unknown"
@@ -178,17 +179,15 @@ Worker1CompleteUnknown ==
   /\ consumedCount' = consumedCount + 1
   /\ UNCHANGED <<authority, killSwitch, worker2, effectCount>>
 
-\* Rejected completeAction (409 kill_switch_active / warrant_already_consumed / expired)
-\* Leaves al_actions.status and al_warrants unchanged.
 Worker1CompleteRejected ==
   /\ worker1 = "ran"
-  /\ (killSwitch \/ warrant # "open" \/ status # "approved")
+  /\ (killSwitch \/ warrant # "open" \/ status \notin {"approved", "executing"})
   /\ worker1' = "done"
   /\ UNCHANGED <<status, warrant, authority, killSwitch, worker2, effectCount, consumedCount>>
 
 Worker2CompleteSucceeded ==
   /\ worker2 = "ran"
-  /\ status = "approved"
+  /\ status \in {"approved", "executing"}
   /\ warrant = "open"
   /\ ~killSwitch
   /\ status' = "succeeded"
@@ -199,19 +198,17 @@ Worker2CompleteSucceeded ==
 
 Worker2CompleteRejected ==
   /\ worker2 = "ran"
-  /\ (killSwitch \/ warrant # "open" \/ status # "approved")
+  /\ (killSwitch \/ warrant # "open" \/ status \notin {"approved", "executing"})
   /\ worker2' = "done"
   /\ UNCHANGED <<status, warrant, authority, killSwitch, worker1, effectCount, consumedCount>>
 
 \* --- Human reconciliation (service.ts: reconcileAction) ---
-\* Only permitted when status = "outcome_unknown".
 
 HumanReconcile ==
   /\ status = "outcome_unknown"
   /\ status' = "reconciled"
   /\ UNCHANGED <<warrant, authority, killSwitch, worker1, worker2, effectCount, consumedCount>>
 
-\* End-state stutter so valid terminal states do not trigger TLC deadlock.
 Done ==
   /\ status \in TerminalStatuses
   /\ worker1 \in {"idle", "done"}
@@ -246,7 +243,7 @@ Spec == Init /\ [][Next]_vars
 \* --- Invariants ---
 
 TypeOK ==
-  /\ status \in {"none", "pending_approval", "approved", "denied", "succeeded", "failed", "outcome_unknown", "reconciled", "expired"}
+  /\ status \in {"none", "pending_approval", "approved", "executing", "denied", "succeeded", "failed", "outcome_unknown", "reconciled", "expired"}
   /\ warrant \in {"none", "open", "consumed", "expired"}
   /\ authority \in {"none", "auto", "human_approved", "human_declined"}
   /\ killSwitch \in BOOLEAN

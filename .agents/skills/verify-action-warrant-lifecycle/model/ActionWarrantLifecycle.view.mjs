@@ -12,10 +12,11 @@ export function state(v) {
   if (v.effectCount > 1) return "Double side effect fired";
   if (v.status === "none") return "Ready";
   if (v.status === "pending_approval") return "Needs approval";
-  if (v.status === "approved") {
+  if (v.status === "approved") return "Approved, ready to run";
+  if (v.status === "executing") {
+    if (v.worker1 === "done" || v.worker2 === "done") return "Executing, completion blocked";
     if (v.worker1 === "ran" || v.worker2 === "ran") return "Effect ran, receipt pending";
-    if (v.worker1 === "verified" || v.worker2 === "verified") return "Verified, executing";
-    return "Approved, ready to run";
+    return "Running (lease claimed)";
   }
   if (v.status === "outcome_unknown") return "Outcome unknown";
   if (v.status === "succeeded" || v.status === "failed") return "Completed (receipt sealed)";
@@ -28,7 +29,7 @@ export function state(v) {
 export function group(v) {
   if (v.status === "none") return "intake";
   if (v.status === "pending_approval") return "review";
-  if (v.status === "approved") return "active";
+  if (v.status === "approved" || v.status === "executing") return "active";
   if (v.status === "outcome_unknown") return "resolve";
   return "done";
 }
@@ -43,8 +44,9 @@ export function step(action, _from, to) {
   if (action === "HumanDecline") return "human declines";
   if (action === "SweepPendingExpired") return "approval times out";
   if (action === "SweepWarrantExpired") return "warrant expires before receipt";
-  if (action === "Worker1Verify" || action === "Worker2Verify")
-    return "agent passes pre-flight check";
+  if (action === "Worker1Verify" || action === "Worker2Verify") {
+    return "agent claims execution lease";
+  }
   if (action === "Worker1ExecuteEffect" || action === "Worker2ExecuteEffect") {
     return to.effectCount > 1 ? "second worker fires effect again" : "agent runs external action";
   }
@@ -57,7 +59,7 @@ export function step(action, _from, to) {
   }
   if (action === "Worker1CompleteUnknown") return "agent reports uncertain outcome";
   if (action === "Worker1CompleteRejected" || action === "Worker2CompleteRejected") {
-    return "completion rejected (warrant stays open)";
+    return "completion blocked by stop (awaiting expiry)";
   }
   if (action === "HumanReconcile") return "human confirms outcome";
   return action;

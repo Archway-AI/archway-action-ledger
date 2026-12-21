@@ -13,7 +13,7 @@ TLA+ with TLC checks every interleaving of post-commit Slack card posting, datab
 
 ## Coverage and sync commit
 
-- Sync commit: `dba4cae`
+- Sync commit: `eabd7c2`
 - Model files:
   - `.agents/skills/verify-slack-approval-courier/model/SlackApprovalCourier.tla`
   - `.agents/skills/verify-slack-approval-courier/model/SlackApprovalCourier.cfg`
@@ -22,7 +22,7 @@ TLA+ with TLC checks every interleaving of post-commit Slack card posting, datab
   - `packages/server/src/slack.ts`: `verifySlackSignature`, `handleSlackInteraction`, `buildApprovalBlocks`, `buildFrozenBlocks`, `createSlackNotifier`
   - `packages/server/src/service.ts`: `proposeAction` (Slack post and `slack_channel`/`slack_ts` update), `decideAction` (`FOR UPDATE` lock, channel/ts check, `updateDecisionCard`), `resolveSlackApprover`, `sweepOrgTx`
 
-Before checking a branch, run `git diff dba4cae..HEAD -- packages/server/src/slack.ts packages/server/src/service.ts`. Advance the sync commit only after you confirm the model still matches the code at the new commit.
+Before checking a branch, run `git diff eabd7c2..HEAD -- packages/server/src/slack.ts packages/server/src/service.ts`. Advance the sync commit only after you confirm the model still matches the code at the new commit.
 
 ## Properties checked
 
@@ -31,16 +31,11 @@ Before checking a branch, run `git diff dba4cae..HEAD -- packages/server/src/sla
 - `NoDecisionWithoutAuth`: Unauthorized, tampered-digest, expired-timestamp, or bad-HMAC Slack clicks never record a decision. A break lets an unauthenticated Slack user approve an action.
 - `NoOrphanedLiveSlackCard`: When a Slack approval card has been posted and saved for a decided action, a `chat.update` freeze must be queued so clickable buttons are not left live forever. A break leaves stale Approve/Decline buttons in Slack after Cockpit already decided the request (clicking them still fails closed with `409`).
 
-## Known finding at `dba4cae`
+## Status
 
-`NoOrphanedLiveSlackCard` currently fails (confirmed by replaying the counterexample against `createActionLedgerService` and Postgres):
+All 6 checks (`TypeOK`, `AtMostOneDecision`, `DecisionMatchesStatus`, `NoDecisionWithoutAuth`, `NoOrphanedLiveSlackCard`, `NoDeadlock`) hold across all 50 reachable states and 106 transitions.
 
-1. `proposeAction` commits `status = "pending_approval"` with `slack_channel = NULL` and starts async `slack.postApprovalCard`.
-2. Human approves the request in Cockpit before `proposeAction` persists `slack_channel` and `slack_ts`. `decideAction` sees `row.slack_channel === NULL` and skips `slack.updateDecisionCard`.
-3. `slack.postApprovalCard` completes and `proposeAction` saves `slack_channel` and `slack_ts` in a follow-up transaction.
-4. Result: `al_actions.status = "approved"`, `al_actions.slack_ts` is populated, and the Slack card remains live with clickable buttons forever (`slackCardsFrozen = 0`). Clicking the stale buttons returns `409 action_already_decided`, so `AtMostOneDecision` still holds.
-
-Do not weaken `NoOrphanedLiveSlackCard` to hide this finding. If a code change re-checks `al_actions.status` when saving `slack_channel`/`slack_ts` and freezes immediately if already decided, update `SaveSlackCardRef` in the model to match and recheck.
+When `proposeAction` persists `slack_channel` and `slack_ts` via `UPDATE al_actions ... RETURNING *`, if the action was already decided while `postApprovalCard` was in flight, `proposeAction` loads the committed decision and calls `updateDecisionCard` immediately to freeze the Slack buttons.
 
 ## How to run
 
@@ -54,6 +49,6 @@ Run the pstack `/statechart` skill against `.agents/skills/verify-slack-approval
 
 ## Bounds and what is left out
 
-- Bounds: single pending action, concurrent Cockpit and Slack verdicts, up to 2 rejected clicks (62 reachable states, 130 transitions).
+- Bounds: single pending action, concurrent Cockpit and Slack verdicts, up to 2 rejected clicks (50 reachable states, 106 transitions).
 - Left out: Slack HMAC-SHA256 byte-level timing-safe comparison and 300-second window parsing (covered by `packages/server/src/slack.test.ts`), network retries on `chat.update` HTTP failures, and Slack mrkdwn escaping.
 - Hidden in view chart: `Done`, `SlackUnauthorizedOrBadDigestClick`, and `SlackStaleClickAfterResolved` self-loops are omitted from the Mermaid view so the state transitions stay readable; TLC checks all of them.
