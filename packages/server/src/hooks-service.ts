@@ -48,7 +48,9 @@ export interface HooksServiceDeps {
       readonly nowTs: Date;
     },
   ) => Promise<EvalContext>;
+  readonly loadActivePolicyTx: (client: pg.PoolClient, orgId: string) => Promise<PolicyDocument>;
   readonly acquireOrgLedgerAndSpendLockTx: (client: pg.PoolClient, orgId: string) => Promise<void>;
+  readonly acquirePolicyLockTx: (client: pg.PoolClient, orgId: string) => Promise<void>;
   readonly acquireIdempotencyLockTx: (
     client: pg.PoolClient,
     orgId: string,
@@ -158,6 +160,142 @@ async function computeAutonomyRollupTx(
 }
 
 export function createHooksService(deps: HooksServiceDeps) {
+  const MODE_STRICTNESS: Record<string, number> = { auto: 0, require_approval: 1, deny: 2 };
+
+  /**
+   * Enforces automatic demotion in `al_policies` whenever a rollback or >15% drift
+   * pushes a `policy_autonomous_capped` (mode: "auto") action to `auto_demoted`.
+   * Callers MUST acquire `acquirePolicyLockTx` before `acquireOrgLedgerAndSpendLockTx`
+   * (lock order: al_idem < al_policy < al_receipts) to guarantee deadlock freedom.
+   */
+  async function enforceAutoDemotionTx(
+    client: pg.PoolClient,
+    orgId: string,
+    agentId: string,
+    actionName: string,
+    opts: { readonly orgLedgerLockHeld?: boolean } = {},
+  ): Promise<{ version: number; reason: "rollback_detected" | "drift_threshold_exceeded" } | null> {
+    const policy = await deps.loadActivePolicyTx(client, orgId);
+    let bestRule: PolicyDocument["rules"][number] | undefined;
+    let bestScore = -1;
+    for (const rule of policy.rules) {
+      const score = matchActionPattern(rule.action, actionName);
+      if (
+        score > bestScore ||
+        (score === bestScore &&
+          score > 0 &&
+          bestRule !== undefined &&
+          (MODE_STRICTNESS[rule.mode] ?? 1) > (MODE_STRICTNESS[bestRule.mode] ?? 1))
+      ) {
+        bestScore = score;
+        bestRule = rule;
+      }
+    }
+    if (!bestRule || bestRule.mode !== "auto") return null;
+
+    const statsRes = await client.query<{
+      agent_name: string | null;
+      total_actions: string;
+      clean_approvals: string;
+      penalized_declines: string;
+      reinforcements: string;
+      directions: string;
+      penalized_corrections: string;
+      rollbacks: string;
+    }>(
+      `SELECT
+         MAX(a.agent_name) AS agent_name,
+         COUNT(DISTINCT a.id)::text AS total_actions,
+         COUNT(DISTINCT d.id) FILTER (WHERE d.verdict = 'approve')::text AS clean_approvals,
+         COUNT(DISTINCT d.id) FILTER (WHERE d.verdict = 'decline' AND COALESCE(d.decline_reason, '') <> 'timing_only')::text AS penalized_declines,
+         COUNT(DISTINCT f.id) FILTER (WHERE f.signal = 'reinforce')::text AS reinforcements,
+         COUNT(DISTINCT f.id) FILTER (WHERE f.signal = 'direct')::text AS directions,
+         COUNT(DISTINCT f.id) FILTER (WHERE f.signal = 'correct' AND COALESCE(f.reason_code, '') <> 'timing_only')::text AS penalized_corrections,
+         COUNT(DISTINCT a.id) FILTER (WHERE a.outcome_json->>'status' IN ('reverted', 'negative'))::text AS rollbacks
+       FROM al_actions a
+       LEFT JOIN al_decisions d ON d.org_id = a.org_id AND d.action_id = a.id
+       LEFT JOIN al_feedback f ON f.org_id = a.org_id AND f.action_id = a.id
+       WHERE a.org_id = $1 AND a.agent_id = $2 AND a.action = $3`,
+      [orgId, agentId, actionName],
+    );
+    const r = statsRes.rows[0];
+    if (!r) return null;
+
+    const summary = summarizeAgentAutonomy({
+      agentId,
+      agentName: r.agent_name,
+      action: actionName,
+      currentRung: "policy_autonomous_capped",
+      totalActions: Number(r.total_actions),
+      cleanApprovals: Number(r.clean_approvals),
+      reinforcements: Number(r.reinforcements),
+      directions: Number(r.directions),
+      penalizedCorrections: Number(r.penalized_declines) + Number(r.penalized_corrections),
+      rollbacks: Number(r.rollbacks),
+    });
+    if (
+      summary.verdict.nextRung !== "auto_demoted" ||
+      (summary.verdict.reason !== "rollback_detected" &&
+        summary.verdict.reason !== "drift_threshold_exceeded")
+    ) {
+      return null;
+    }
+
+    const reason = summary.verdict.reason;
+    const hasExactRule = policy.rules.some((rule) => rule.action === actionName);
+    const nextRules: PolicyDocument["rules"] = hasExactRule
+      ? policy.rules.map((rule) =>
+          rule.action === actionName
+            ? {
+                ...rule,
+                mode: "require_approval" as const,
+                description: `Auto-demoted after ${reason}`,
+              }
+            : rule,
+        )
+      : [
+          ...policy.rules,
+          {
+            action: actionName,
+            mode: "require_approval" as const,
+            description: `Auto-demoted after ${reason}`,
+          },
+        ];
+
+    const cur = await client.query<{ version: number }>(
+      `SELECT COALESCE(MAX(version), 0) AS version FROM al_policies WHERE org_id = $1`,
+      [orgId],
+    );
+    const nextVersion = Number(cur.rows[0]?.version ?? 0) + 1;
+    await client.query(
+      `UPDATE al_policies SET active = FALSE WHERE org_id = $1 AND active = TRUE`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO al_policies (id, org_id, version, rules_json, active, updated_by, created_at)
+       VALUES ($1, $2, $3, $4, TRUE, 'action-ledger.autonomy', $5)`,
+      [newId("policy"), orgId, nextVersion, JSON.stringify(nextRules), deps.now()],
+    );
+    await deps.appendReceiptTx(client, {
+      orgId,
+      verb: "policy.updated",
+      actionId: null,
+      actorType: "system",
+      actorId: "action-ledger.autonomy",
+      payloadSha256: null,
+      subjectRef: null,
+      ...(opts.orgLedgerLockHeld ? { orgLedgerLockHeld: true } : {}),
+      body: {
+        policyVersion: nextVersion,
+        ruleCount: nextRules.length,
+        reason,
+        demotedAction: actionName,
+        agentId,
+      },
+    });
+    return { version: nextVersion, reason };
+  }
+
   /**
    * Single-call hook capture for pre-approved, auto-executed, or legacy-workflow actions.
    * Never mints a `war_v1` warrant; tags explicit `attestation` (`policy_auto` vs `agent_reported`)
@@ -219,6 +357,12 @@ export function createHooksService(deps: HooksServiceDeps) {
             replayed: true,
           };
         }
+      }
+
+      const isRollbackOutcome =
+        input.outcome?.status === "reverted" || input.outcome?.status === "negative";
+      if (isRollbackOutcome) {
+        await deps.acquirePolicyLockTx(client, agent.orgId);
       }
 
       const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
@@ -336,7 +480,17 @@ export function createHooksService(deps: HooksServiceDeps) {
         },
       });
 
-      return { action: deps.rowToAction(row), receipt, replayed: false };
+      const demoted = isRollbackOutcome
+        ? await enforceAutoDemotionTx(
+            client,
+            agent.orgId,
+            agent.agentId,
+            input.action,
+            hasPositiveAmount ? { orgLedgerLockHeld: true } : {},
+          )
+        : null;
+
+      return { action: deps.rowToAction(row), receipt, replayed: false, demoted };
     });
 
     if (!result.replayed) {
@@ -345,8 +499,14 @@ export function createHooksService(deps: HooksServiceDeps) {
         attestation: result.action.attestation,
         policyViolation: result.action.policyViolation,
       });
+      if (result.demoted) {
+        deps.emitOrgEvent(agent.orgId, "policy.updated", {
+          version: result.demoted.version,
+          reason: result.demoted.reason,
+        });
+      }
     }
-    return result;
+    return { action: result.action, receipt: result.receipt, replayed: result.replayed };
   }
 
   /** Attaches or updates a delayed real-world outcome on any org action and appends a receipt. */
@@ -355,7 +515,11 @@ export function createHooksService(deps: HooksServiceDeps) {
     actionId: string,
     input: UpdateOutcomeInput,
   ): Promise<{ action: ActionView; receipt: ReceiptRecord }> {
+    const isRollback = input.status === "reverted" || input.status === "negative";
     const out = await withOrgTx(deps.pool, agent.orgId, async (client) => {
+      if (isRollback) {
+        await deps.acquirePolicyLockTx(client, agent.orgId);
+      }
       const existing = await client.query<ActionRow>(
         `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 FOR UPDATE`,
         [agent.orgId, actionId],
@@ -420,13 +584,24 @@ export function createHooksService(deps: HooksServiceDeps) {
           ...(traceRef ? { traceRef } : {}),
         },
       });
-      return { action: deps.rowToAction(updated.rows[0]!), receipt };
+      const demoted = isRollback
+        ? await enforceAutoDemotionTx(client, agent.orgId, row.agent_id, row.action, {
+            orgLedgerLockHeld: true,
+          })
+        : null;
+      return { action: deps.rowToAction(updated.rows[0]!), receipt, demoted };
     });
     deps.emitOrgEvent(agent.orgId, "action.outcome_updated", {
       actionId,
       outcomeStatus: input.status,
     });
-    return out;
+    if (out.demoted) {
+      deps.emitOrgEvent(agent.orgId, "policy.updated", {
+        version: out.demoted.version,
+        reason: out.demoted.reason,
+      });
+    }
+    return { action: out.action, receipt: out.receipt };
   }
 
   /** Human-only reinforcement / direction / correction attached to any action (gated or observed). */
@@ -439,7 +614,13 @@ export function createHooksService(deps: HooksServiceDeps) {
   ): Promise<{ feedback: FeedbackEntry; receipt: ReceiptRecord }> {
     await deps.requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
     const channel = opts.channel ?? "cockpit";
+    const canTriggerDrift =
+      input.signal === "direct" ||
+      (input.signal === "correct" && input.reasonCode !== "timing_only");
     const out = await withOrgTx(deps.pool, orgId, async (client) => {
+      if (canTriggerDrift) {
+        await deps.acquirePolicyLockTx(client, orgId);
+      }
       const aRes = await client.query<ActionRow>(
         `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 LIMIT 1`,
         [orgId, actionId],
@@ -490,6 +671,11 @@ export function createHooksService(deps: HooksServiceDeps) {
           ...(noteSha256 ? { noteSha256 } : {}),
         },
       });
+      const demoted = canTriggerDrift
+        ? await enforceAutoDemotionTx(client, orgId, actionRow.agent_id, actionRow.action, {
+            orgLedgerLockHeld: true,
+          })
+        : null;
       const feedback: FeedbackEntry = {
         id: feedbackId,
         actionId,
@@ -509,14 +695,20 @@ export function createHooksService(deps: HooksServiceDeps) {
         source: "feedback",
         createdAt: ts.toISOString(),
       };
-      return { feedback, receipt };
+      return { feedback, receipt, demoted };
     });
     deps.emitOrgEvent(orgId, "feedback.recorded", {
       actionId,
       feedbackId: out.feedback.id,
       signal: input.signal,
     });
-    return out;
+    if (out.demoted) {
+      deps.emitOrgEvent(orgId, "policy.updated", {
+        version: out.demoted.version,
+        reason: out.demoted.reason,
+      });
+    }
+    return { feedback: out.feedback, receipt: out.receipt };
   }
 
   /** Lists combined human feedback (`al_feedback` + declined `al_decisions` with reason/note). */
@@ -628,5 +820,6 @@ export function createHooksService(deps: HooksServiceDeps) {
     recordFeedback,
     listFeedback,
     computeAutonomyRollupTx,
+    enforceAutoDemotionTx,
   };
 }

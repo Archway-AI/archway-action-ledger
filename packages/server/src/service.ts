@@ -943,12 +943,41 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
             action: result.action,
           });
           if (posted) {
-            await withOrgTx(cfg.pool, agent.orgId, async (client) => {
-              await client.query(
-                `UPDATE al_actions SET slack_channel = $3, slack_ts = $4 WHERE org_id = $1 AND id = $2`,
+            const decidedDuringPost = await withOrgTx(cfg.pool, agent.orgId, async (client) => {
+              const saved = await client.query<ActionRow>(
+                `UPDATE al_actions SET slack_channel = $3, slack_ts = $4
+                 WHERE org_id = $1 AND id = $2
+                 RETURNING *`,
                 [agent.orgId, result.action.id, posted.channel, posted.ts],
               );
+              const updatedRow = saved.rows[0];
+              if (!updatedRow || updatedRow.status === "pending_approval") return null;
+              const decRes = await client.query<{
+                verdict: "approve" | "decline";
+                decline_reason: string | null;
+                approver_label: string;
+              }>(
+                `SELECT d.verdict, d.decline_reason, COALESCE(NULLIF(u.name, ''), u.email) AS approver_label
+                 FROM al_decisions d
+                 JOIN "user" u ON u.id = d.approver_user_id
+                 WHERE d.org_id = $1 AND d.action_id = $2
+                 LIMIT 1`,
+                [agent.orgId, result.action.id],
+              );
+              const dec = decRes.rows[0];
+              if (!dec) return null;
+              return { action: rowToAction(updatedRow), decision: dec };
             });
+            if (decidedDuringPost) {
+              await cfg.slack.updateDecisionCard({
+                channel: posted.channel,
+                ts: posted.ts,
+                action: decidedDuringPost.action,
+                verdict: decidedDuringPost.decision.verdict,
+                approverLabel: decidedDuringPost.decision.approver_label,
+                declineReason: decidedDuringPost.decision.decline_reason,
+              });
+            }
           }
         } catch {}
       }
@@ -975,7 +1004,12 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   ): Promise<{ action: ActionView; receipt: ReceiptRecord }> {
     await requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
 
+    const isPenalizedDecline = input.verdict === "decline" && input.declineReason !== "timing_only";
+
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
+      if (isPenalizedDecline) {
+        await acquirePolicyLockTx(client, orgId);
+      }
       await sweepOrgTx(client, orgId);
 
       const res = await client.query<ActionRow>(
@@ -1069,6 +1103,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       const nextRow = updated.rows[0]!;
 
       let receipt: ReceiptRecord;
+      let demoted: { version: number; reason: string } | null = null;
       if (input.verdict === "approve") {
         const warrantId = newId("warrant");
         const warrantExp = new Date(Math.max(row.expires_at.getTime(), ts.getTime() + 15 * 60_000));
@@ -1113,6 +1148,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
             ...(input.declineReason ? { declineReason: input.declineReason } : {}),
           },
         });
+        if (isPenalizedDecline) {
+          demoted = await hooks.enforceAutoDemotionTx(client, orgId, row.agent_id, row.action, {
+            orgLedgerLockHeld: true,
+          });
+        }
       }
 
       return {
@@ -1120,6 +1160,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         receipt,
         slackChannel: row.slack_channel,
         slackTs: row.slack_ts,
+        demoted,
       };
     });
 
@@ -1127,6 +1168,12 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       actionId,
       status: out.action.status,
     });
+    if (out.demoted) {
+      emitOrgEvent(orgId, "policy.updated", {
+        version: out.demoted.version,
+        reason: out.demoted.reason,
+      });
+    }
 
     if (out.slackChannel && out.slackTs && cfg.slack) {
       try {
@@ -1144,7 +1191,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     return { action: out.action, receipt: out.receipt };
   }
 
-  /** Pre-flight warrant verification (e.g., called by a downstream proxy or SDK before firing side effect). */
+  /**
+   * Pre-flight warrant verification and atomic execution lease (`approved` -> `executing`).
+   * Claims the single-use execution lease under `FOR UPDATE` so concurrent or retried workers
+   * cannot both pass pre-flight and invoke external side effects twice.
+   */
   async function verifyWarrantPreFlight(
     agent: AgentPrincipal,
     warrantToken: string,
@@ -1174,7 +1225,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
          FROM al_warrants w
          JOIN al_actions a ON a.org_id = w.org_id AND a.id = w.action_id
          WHERE w.org_id = $1 AND w.id = $2 AND w.action_id = $3 AND w.payload_sha256 = $4
-         LIMIT 1`,
+         FOR UPDATE OF a, w`,
         [agent.orgId, warrantId, actionId, payloadSha256],
       );
       const row = w.rows[0];
@@ -1207,6 +1258,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           details: { switchId: blocking.id, scope: blocking.scope },
         });
       }
+      if (row.action_agent_id !== agent.agentId && !agent.scopes.includes("actions:proxy")) {
+        throw new ServiceError(403, {
+          code: "agent_mismatch",
+          message: "Caller agent is not authorized to verify this warrant.",
+          retryable: false,
+          next_action: "Verify using the proposing agent or an actions:proxy key.",
+        });
+      }
       if (row.consumed_at !== null) {
         throw new ServiceError(409, {
           code: "warrant_already_consumed",
@@ -1223,7 +1282,15 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           next_action: "Abort execution; propose a new action if still needed.",
         });
       }
-      if (row.action_status !== "approved" && row.action_status !== "executing") {
+      if (row.action_status === "executing") {
+        throw new ServiceError(409, {
+          code: "warrant_already_executing",
+          message: "Execution warrant is already claimed by an in-flight worker.",
+          retryable: false,
+          next_action: "Do not execute again; wait for completion or reconcile after expiry.",
+        });
+      }
+      if (row.action_status !== "approved") {
         throw new ServiceError(409, {
           code: "action_not_executable",
           message: `Action status is '${row.action_status}' and cannot be executed.`,
@@ -1231,6 +1298,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           next_action: "Abort execution; inspect the receipt ledger.",
         });
       }
+      await client.query(
+        `UPDATE al_actions SET status = 'executing', updated_at = $3
+         WHERE org_id = $1 AND id = $2 AND status = 'approved'`,
+        [agent.orgId, actionId, now()],
+      );
       return { ok: true as const, actionId, warrantId, payloadSha256 };
     });
   }
@@ -1945,7 +2017,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     rowToAction,
     rowToReceipt,
     loadEvalContextTx,
+    loadActivePolicyTx,
     acquireOrgLedgerAndSpendLockTx,
+    acquirePolicyLockTx,
     acquireIdempotencyLockTx,
     appendReceiptTx,
     requireMember,
