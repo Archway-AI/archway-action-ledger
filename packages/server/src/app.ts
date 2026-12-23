@@ -79,7 +79,7 @@ function parseNonNegIntQuery(raw: string | undefined, name: string): number | un
 }
 
 function refusal(c: Context, status: number, env: RefusalEnvelope) {
-  return c.json(env, status as 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500);
+  return c.json(env, status as 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500 | 503);
 }
 
 async function readTextWithLimit(req: Request, maxBytes: number): Promise<string> {
@@ -273,8 +273,8 @@ export function createApp(opts: AppOptions) {
   }
 
   async function requireHuman(c: Context): Promise<HumanPrincipal> {
-    const authHeader = c.req.header("authorization") ?? "";
-    if (/^Bearer\s+al_/i.test(authHeader.trim())) {
+    const authHeader = c.req.header("authorization")?.trim() ?? "";
+    if (/^Bearer\s+al_/i.test(authHeader)) {
       throw new ServiceError(403, {
         code: "agent_not_allowed",
         message:
@@ -283,6 +283,24 @@ export function createApp(opts: AppOptions) {
         next_action: "Have an authenticated human complete this step in Cockpit or Slack.",
       });
     }
+
+    if (authHeader.length > 0) {
+      // Non-cookie Authorization path (Console OIDC Bearer JWT):
+      // - Dual credentials (session cookie + Authorization) fail closed with 401 inside resolveHumanAuth.
+      // - Cookie CSRF Origin/Sec-Fetch-Site checks do not apply to non-cookie Bearer requests.
+      // - Unconfigured OIDC fails closed with 401 human_session_required (never falls back to cookies).
+      const resolved = await opts.auth.resolveHumanAuth(c.req.raw.headers);
+      if (!resolved.ok) {
+        throw new ServiceError(resolved.status, {
+          code: resolved.code,
+          message: resolved.message,
+          retryable: resolved.retryable,
+          next_action: resolved.nextAction,
+        });
+      }
+      return resolved.human;
+    }
+
     if (MUTATING_METHODS.has(c.req.method.toUpperCase())) {
       const secFetchSite = c.req.header("sec-fetch-site")?.toLowerCase();
       if (secFetchSite === "cross-site") {
@@ -304,16 +322,17 @@ export function createApp(opts: AppOptions) {
         });
       }
     }
-    const human = await opts.auth.resolveHuman(c.req.raw.headers);
-    if (!human) {
-      throw new ServiceError(401, {
-        code: "human_session_required",
-        message: "Authenticated human session required.",
-        retryable: false,
-        next_action: "Sign in via /api/auth/sign-in/email or Cockpit.",
+
+    const resolved = await opts.auth.resolveHumanAuth(c.req.raw.headers);
+    if (!resolved.ok) {
+      throw new ServiceError(resolved.status, {
+        code: resolved.code,
+        message: resolved.message,
+        retryable: resolved.retryable,
+        next_action: resolved.nextAction,
       });
     }
-    return human;
+    return resolved.human;
   }
 
   app.get("/health", (c) =>
