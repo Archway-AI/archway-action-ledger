@@ -1,9 +1,13 @@
 import { createHmac } from "node:crypto";
-import { verifyReceiptChain } from "@archwayai/action-ledger-core";
+import {
+  ARCHWAY_API_VERSION,
+  ARCHWAY_VERSION_HEADER,
+  verifyReceiptChain,
+} from "@archwayai/action-ledger-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.ts";
 import { createActionLedgerAuth } from "./auth.ts";
-import { createPool, runMigrations } from "./db/client.ts";
+import { createPool, runMigrations, withOrgTx } from "./db/client.ts";
 import { createActionLedgerService, type SlackNotifier } from "./service.ts";
 
 const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"];
@@ -1780,6 +1784,195 @@ describe.skipIf(!TEST_DATABASE_URL)(
             r.body["reason"] === "drift_threshold_exceeded",
         ),
       ).toBe(true);
+    });
+
+    it("serves read-only tenant-scoped GET /v1/attention with strict auth, scope, and status filtering", async () => {
+      // Unauthenticated and human-cookie callers are refused with 401.
+      const unauth = await app.request("/v1/attention");
+      expect(unauth.status).toBe(401);
+      expect(unauth.headers.get("cache-control")).toBe("no-store");
+      expect(((await unauth.json()) as { code: string }).code).toBe("invalid_api_key");
+
+      const humanCookieRes = await app.request("/v1/attention", {
+        headers: { cookie: orgA.cookie },
+      });
+      expect(humanCookieRes.status).toBe(401);
+
+      // An API key without actions:read scope is refused with 403.
+      const restrictedKey = await service.createApiKey(
+        { kind: "human", userId: orgA.userId, email: "owner@acme.test", name: "Alex Owner" },
+        orgA.orgId,
+        { name: "Receipts Only Key", agentId: "agt_receipts_only", env: "dev" },
+      );
+      await withOrgTx(pool, orgA.orgId, async (client) => {
+        await client.query(
+          `UPDATE al_api_keys SET scopes = ARRAY['receipts:read']::TEXT[] WHERE id = $1 AND org_id = $2`,
+          [restrictedKey.id, orgA.orgId],
+        );
+      });
+      const noScopeRes = await app.request("/v1/attention", {
+        headers: { authorization: `Bearer ${restrictedKey.rawKey}` },
+      });
+      expect(noScopeRes.status).toBe(403);
+      expect(((await noScopeRes.json()) as { code: string }).code).toBe("insufficient_scope");
+
+      // Query parameter orgId / org_id is strictly rejected.
+      const withOrgParam = await app.request(`/v1/attention?orgId=${orgB.orgId}`, {
+        headers: { authorization: `Bearer ${orgA.apiKey}` },
+      });
+      expect(withOrgParam.status).toBe(400);
+      expect(((await withOrgParam.json()) as { code: string }).code).toBe("validation_error");
+
+      // Create two fresh isolated orgs so counts start cleanly at 0.
+      const freshA = await service.bootstrapOrg({
+        slug: "attention-alpha",
+        name: "Attention Alpha",
+        ownerEmail: "attention-a@acme.test",
+        ownerPassword: "password-12345678",
+        ownerName: "Attention A Owner",
+        initialPolicy: [
+          { action: "safe.auto", mode: "auto" },
+          { action: "blocked.deny", mode: "deny" },
+          { action: "*", mode: "require_approval" },
+        ],
+      });
+      const freshB = await service.bootstrapOrg({
+        slug: "attention-beta",
+        name: "Attention Beta",
+        ownerEmail: "attention-b@acme.test",
+        ownerPassword: "password-12345678",
+        ownerName: "Attention B Owner",
+        initialPolicy: [{ action: "*", mode: "require_approval" }],
+      });
+      const freshACookie = await signIn("attention-a@acme.test", "password-12345678");
+
+      // Empty org returns pendingCount: 0 with cache-control: no-store and version header.
+      const emptyRes = await app.request("/v1/attention", {
+        headers: { authorization: `Bearer ${freshA.apiKey}` },
+      });
+      expect(emptyRes.status).toBe(200);
+      expect(emptyRes.headers.get("cache-control")).toBe("no-store");
+      expect(emptyRes.headers.get(ARCHWAY_VERSION_HEADER)).toBe(ARCHWAY_API_VERSION);
+      const emptyBody = (await emptyRes.json()) as {
+        orgId: string;
+        pendingCount: number;
+        generatedAt: string;
+      };
+      expect(emptyBody).toEqual({
+        orgId: freshA.orgId,
+        pendingCount: 0,
+        generatedAt: fakeNow.toISOString(),
+      });
+
+      // Propose a mix of actions in freshA and a pending action in freshB.
+      // 1) Auto-approved & completed in freshA (must NOT be counted)
+      const autoRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "safe.auto", target: "item:1", input: { ok: true } }),
+      });
+      expect(autoRes.status).toBe(200);
+      const autoBody = (await autoRes.json()) as { action: { id: string }; warrant: string };
+      const doneRes = await app.request(`/v1/actions/${autoBody.action.id}/complete`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ warrant: autoBody.warrant, outcome: "succeeded" }),
+      });
+      expect(doneRes.status).toBe(200);
+
+      // 2) Auto-approved (still approved, not completed) in freshA (must NOT be counted)
+      const approvedRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "safe.auto", target: "item:2", input: { ok: true } }),
+      });
+      expect(approvedRes.status).toBe(200);
+
+      // 3) Denied by policy in freshA (must NOT be counted)
+      const deniedRes = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "blocked.deny", target: "item:3", input: { ok: false } }),
+      });
+      expect(deniedRes.status).toBe(403);
+
+      // 4) Two pending_approval actions in freshA (MUST be counted = 2)
+      const pend1 = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "review.needed", target: "item:4", input: { n: 1 } }),
+      });
+      expect(pend1.status).toBe(202);
+      const pend1Body = (await pend1.json()) as { action: { id: string; payloadSha256: string } };
+
+      const pend2 = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "review.needed", target: "item:5", input: { n: 2 } }),
+      });
+      expect(pend2.status).toBe(202);
+
+      // 5) One pending_approval action in freshB (must NOT leak into freshA)
+      const pendB = await app.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${freshB.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "review.needed", target: "item:b1", input: { n: 1 } }),
+      });
+      expect(pendB.status).toBe(202);
+
+      const attA = await app.request("/v1/attention", {
+        headers: { authorization: `Bearer ${freshA.apiKey}` },
+      });
+      expect(attA.status).toBe(200);
+      expect(await attA.json()).toEqual({
+        orgId: freshA.orgId,
+        pendingCount: 2,
+        generatedAt: fakeNow.toISOString(),
+      });
+
+      const attB = await app.request("/v1/attention", {
+        headers: { authorization: `Bearer ${freshB.apiKey}` },
+      });
+      expect(attB.status).toBe(200);
+      expect(await attB.json()).toEqual({
+        orgId: freshB.orgId,
+        pendingCount: 1,
+        generatedAt: fakeNow.toISOString(),
+      });
+
+      // Approving one pending action in freshA decrements pendingCount to 1.
+      const decideRes = await app.request(
+        `/v1/orgs/${freshA.orgId}/actions/${pend1Body.action.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            cookie: freshACookie,
+            origin: COCKPIT_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: pend1Body.action.payloadSha256,
+          }),
+        },
+      );
+      expect(decideRes.status).toBe(200);
+
+      const attAAfterApprove = await app.request("/v1/attention", {
+        headers: { authorization: `Bearer ${freshA.apiKey}` },
+      });
+      expect(attAAfterApprove.status).toBe(200);
+      expect(await attAAfterApprove.json()).toEqual({
+        orgId: freshA.orgId,
+        pendingCount: 1,
+        generatedAt: fakeNow.toISOString(),
+      });
+
+      // OpenAPI spec advertises /v1/attention.
+      const openapiRes = await app.request("/v1/openapi.json");
+      expect(openapiRes.status).toBe(200);
+      const openapi = (await openapiRes.json()) as { paths: Record<string, unknown> };
+      expect(openapi.paths["/v1/attention"]).toBeDefined();
     });
   },
 );
