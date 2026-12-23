@@ -1,5 +1,9 @@
 import { createHmac } from "node:crypto";
-import { verifyReceiptChain } from "@archwayai/action-ledger-core";
+import {
+  ARCHWAY_API_VERSION,
+  ARCHWAY_VERSION_HEADER,
+  verifyReceiptChain,
+} from "@archwayai/action-ledger-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.ts";
 import { createActionLedgerAuth } from "./auth.ts";
@@ -1848,7 +1852,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       });
       expect(emptyRes.status).toBe(200);
       expect(emptyRes.headers.get("cache-control")).toBe("no-store");
-      expect(emptyRes.headers.get("x-archway-api-version")).toBeTruthy();
+      expect(emptyRes.headers.get(ARCHWAY_VERSION_HEADER)).toBe(ARCHWAY_API_VERSION);
       const emptyBody = (await emptyRes.json()) as {
         orgId: string;
         pendingCount: number;
