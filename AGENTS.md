@@ -21,3 +21,7 @@ Do not host third-party product modules, background SaaS workers, external provi
 - [Integration guide](docs/integration-guide.md)
 - [Vercel and Neon deployment](docs/deploy-vercel-neon.md)
 - [Agent hook skill](docs/skill/SKILL.md)
+
+## Design
+
+[DESIGN.md](DESIGN.md) says how Action Ledger uses the shared Archway frame, sign-in and design rules. Read it before you change a screen.

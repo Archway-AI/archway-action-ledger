@@ -78,8 +78,7 @@ export default function BriefPage() {
     <div className="flex flex-col gap-7" data-read-only="true">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Brief</h1>
-          <p className="mt-0.5 text-sm text-ds-muted">
+          <p className="text-sm text-ds-muted">
             Overview of agent activity, autonomy readiness, and recent decisions.
           </p>
         </div>

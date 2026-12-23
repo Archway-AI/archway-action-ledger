@@ -95,8 +95,7 @@ export default function LedgerPage() {
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Receipts</h1>
-          <p className="mt-0.5 text-sm text-ds-muted">
+          <p className="text-sm text-ds-muted">
             Tamper-evident record of actions and approvals. Verify offline with{" "}
             <code className="aui-mono">action-ledger verify-receipt</code>.
           </p>

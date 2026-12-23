@@ -113,7 +113,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
               />
             </div>
             {error ? <p className="text-xs text-ds-danger">{error}</p> : null}
-            <Button type="submit" variant="ink">
+            <Button type="submit" variant="primary">
               Sign in
             </Button>
           </form>

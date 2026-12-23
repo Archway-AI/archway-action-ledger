@@ -385,8 +385,8 @@ describe("apps/cockpit invariants", () => {
     );
   });
 
-  it("wires shared org switcher into CockpitNav and all five Cockpit pages", () => {
-    const navSrc = readFileSync(join(cockpitRoot, "src/components/nav.tsx"), "utf8");
+  it("wires shared org switcher into CockpitFrame and all five Cockpit pages", () => {
+    const navSrc = readFileSync(join(cockpitRoot, "src/components/cockpit-frame.tsx"), "utf8");
     expect(navSrc).toContain('aria-label="Organization"');
     expect(navSrc).toContain("resolveSelectedOrgId");
     expect(navSrc).toContain("withOrgParam");
@@ -561,7 +561,7 @@ describe("apps/cockpit invariants", () => {
   it("keeps Cockpit UI pages free of em dashes, arrows, and robotic jargon", () => {
     for (const file of [
       "src/app/layout.tsx",
-      "src/components/nav.tsx",
+      "src/components/cockpit-frame.tsx",
       "src/app/requests/page.tsx",
       "src/app/activity/page.tsx",
       "src/app/brief/page.tsx",

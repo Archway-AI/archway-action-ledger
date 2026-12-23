@@ -125,8 +125,7 @@ export default function ControlsPage() {
   return (
     <div className="flex flex-col gap-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Controls</h1>
-        <p className="mt-0.5 text-sm text-ds-muted">
+        <p className="text-sm text-ds-muted">
           Manage agent stops, policy rules, and API keys. Every change is logged in Receipts.
         </p>
       </div>
@@ -189,7 +188,7 @@ export default function ControlsPage() {
             onChange={(e) => setPolicyText(e.target.value)}
           />
           <div>
-            <Button variant="ink" size="sm" onClick={() => void savePolicy()}>
+            <Button variant="primary" size="sm" onClick={() => void savePolicy()}>
               Save policy
             </Button>
           </div>
