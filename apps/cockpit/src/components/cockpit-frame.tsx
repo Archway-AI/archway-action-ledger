@@ -4,7 +4,8 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ArchwayMark } from "@archwayai/ui/brand";
-import { AppFrame, type FrameNavItem } from "@archwayai/ui/frame";
+import { AppFrame, type FrameAction, type FrameNavItem } from "@archwayai/ui/frame";
+import { Button } from "@archwayai/ui/ui";
 import { cockpitApi } from "../lib/api";
 import {
   notifyOrgChanged,
@@ -134,11 +135,19 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     router.push("/sign-in");
   }
 
+  const modeSwitch: FrameAction = {
+    label: mode === "light" ? "Use dark mode" : "Use light mode",
+    onSelect: toggleMode,
+  };
+
   if (pathname === "/sign-in") {
     return (
       <main className="mx-auto flex min-h-screen max-w-5xl flex-col items-center px-4 py-12">
         <ArchwayMark size={28} />
         <div className="w-full">{children}</div>
+        <Button type="button" variant="ghost" size="sm" onClick={toggleMode}>
+          {modeSwitch.label}
+        </Button>
       </main>
     );
   }
@@ -167,17 +176,13 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
         ? {
             account: {
               name: userLabel,
-              items: [
-                {
-                  label: mode === "light" ? "Use dark mode" : "Use light mode",
-                  onSelect: toggleMode,
-                },
-                { label: "Sign out", onSelect: () => void onSignOut() },
-              ],
+              items: [modeSwitch, { label: "Sign out", onSelect: () => void onSignOut() }],
             },
           }
         : {})}
-      {...(signedOut ? { actions: { secondary: [{ label: "Sign in", href: "/sign-in" }] } } : {})}
+      {...(signedOut
+        ? { actions: { secondary: [modeSwitch, { label: "Sign in", href: "/sign-in" }] } }
+        : {})}
       LinkComponent={FrameLink}
     >
       <div className="min-w-0 space-y-6">
