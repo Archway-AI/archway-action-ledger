@@ -1,7 +1,21 @@
-import { createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:crypto";
+import { createPublicKey, verify, type KeyObject } from "node:crypto";
+
+export interface ConsoleOidcJwk {
+  readonly kty?: string;
+  readonly kid?: string;
+  readonly use?: string;
+  readonly alg?: string;
+  readonly key_ops?: readonly string[];
+  readonly n?: string;
+  readonly e?: string;
+  readonly crv?: string;
+  readonly x?: string;
+  readonly y?: string;
+  readonly [prop: string]: unknown;
+}
 
 export interface ConsoleOidcJwks {
-  readonly keys: readonly JsonWebKey[];
+  readonly keys: readonly ConsoleOidcJwk[];
 }
 
 export interface ConsoleOidcConfig {
@@ -292,7 +306,7 @@ export function readConsoleOidcConfigFromEnv(
   };
 }
 
-function validateJwksArray(keys: unknown): readonly JsonWebKey[] {
+function validateJwksArray(keys: unknown): readonly ConsoleOidcJwk[] {
   if (!Array.isArray(keys) || keys.length > MAX_JWKS_KEYS) {
     throw new Error("Invalid JWKS key array");
   }
@@ -301,10 +315,10 @@ function validateJwksArray(keys: unknown): readonly JsonWebKey[] {
       throw new Error("Invalid JWK entry");
     }
   }
-  return keys as JsonWebKey[];
+  return keys as ConsoleOidcJwk[];
 }
 
-function selectPublicKey(keys: readonly JsonWebKey[], kid: string, alg: AllowedAlg): KeyObject {
+function selectPublicKey(keys: readonly ConsoleOidcJwk[], kid: string, alg: AllowedAlg): KeyObject {
   const matches = keys.filter((k) => k.kid === kid);
   if (matches.length !== 1) {
     throw new Error("Unknown or ambiguous kid");
@@ -393,7 +407,7 @@ async function fetchRemoteJwks(
   jwksUrl: string,
   fetcher: typeof fetch,
   timeoutMs: number,
-): Promise<readonly JsonWebKey[]> {
+): Promise<readonly ConsoleOidcJwk[]> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -404,7 +418,7 @@ async function fetchRemoteJwks(
     timer.unref?.();
   });
 
-  const loadPromise = (async (): Promise<readonly JsonWebKey[]> => {
+  const loadPromise = (async (): Promise<readonly ConsoleOidcJwk[]> => {
     let response: Response;
     try {
       response = await fetcher(jwksUrl, {
@@ -510,12 +524,12 @@ export function createConsoleOidcVerifier(cfg: ConsoleOidcConfig) {
   const fetcher = cfg.fetch ?? fetch;
   const nowMs = cfg.nowMs ?? (() => Date.now());
 
-  let cachedKeys: readonly JsonWebKey[] | null = null;
+  let cachedKeys: readonly ConsoleOidcJwk[] | null = null;
   let fetchedAtMs = -Infinity;
   let lastAttemptAtMs = -Infinity;
-  let inflight: Promise<readonly JsonWebKey[]> | null = null;
+  let inflight: Promise<readonly ConsoleOidcJwk[]> | null = null;
 
-  async function resolveKeys(kid: string): Promise<readonly JsonWebKey[]> {
+  async function resolveKeys(kid: string): Promise<readonly ConsoleOidcJwk[]> {
     if (staticKeys) return staticKeys;
 
     const currentMs = nowMs();
@@ -632,7 +646,7 @@ export function createConsoleOidcVerifier(cfg: ConsoleOidcConfig) {
       return invalidToken();
     }
 
-    let keys: readonly JsonWebKey[];
+    let keys: readonly ConsoleOidcJwk[];
     try {
       keys = await resolveKeys(kid);
     } catch (err) {
