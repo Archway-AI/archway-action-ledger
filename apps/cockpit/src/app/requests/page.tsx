@@ -256,11 +256,10 @@ export default function RequestsPage() {
   }
 
   return (
-    <div className="mx-auto flex min-w-0 max-w-2xl flex-col gap-7">
+    <div className="mx-auto flex min-w-0 max-w-3xl flex-col gap-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Needs you</h1>
-          <p className="mt-0.5 text-sm text-ds-muted">
+          <p className="text-sm text-ds-muted">
             {queueSummaryText(policyAlerts.length, unknownOutcomes.length, waiting.length)}
           </p>
         </div>

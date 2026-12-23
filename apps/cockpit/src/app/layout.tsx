@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Geist_Mono, Instrument_Sans } from "next/font/google";
 import type { ReactNode } from "react";
 import "./globals.css";
-import { CockpitNav } from "../components/nav";
+import { CockpitFrame } from "../components/cockpit-frame";
 
 const instrumentSans = Instrument_Sans({
   subsets: ["latin"],
@@ -29,15 +29,12 @@ export default function RootLayout({ children }: { readonly children: ReactNode 
       lang="en"
       data-ds-surface="app"
       data-ds-theme="archway"
-      data-ds-preset="ink"
+      data-ds-preset="teal"
       data-ds-mode="light"
       className={`${instrumentSans.variable} ${geistMono.variable}`}
     >
       <body className="min-h-screen antialiased">
-        <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-4 py-6 sm:px-6">
-          <CockpitNav />
-          <main className="flex-1 py-8">{children}</main>
-        </div>
+        <CockpitFrame>{children}</CockpitFrame>
       </body>
     </html>
   );

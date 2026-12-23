@@ -4,7 +4,9 @@ This app follows the [Archway app design guide](https://github.com/Archway-AI/ar
 
 ## Today, 22 December 2026
 
-- The cockpit draws its own top menu. It is not in the shared frame yet.
+- Every page is in the shared frame, with `console="none"`. It has no Archway button to other apps, because there is no sign-in from Console yet.
+- A person in several organizations picks one above the page. The frame can only offer that with an answer from Console.
+- The menu shows no number beside Approvals yet.
 - People sign in with an email and password or with Google. There is no sign-in from Console.
 - A person without an organization sees ordinary empty pages, without a next step.
 - The button on a request says "Approve".
@@ -12,11 +14,11 @@ This app follows the [Archway app design guide](https://github.com/Archway-AI/ar
 
 ## Where it is in the code
 
-| Part                     | Path                                     |
-| ------------------------ | ---------------------------------------- |
-| Frame today              | `apps/cockpit/src/components/nav.tsx`    |
-| Where it wraps the pages | `apps/cockpit/src/app/layout.tsx`        |
-| Requests                 | `apps/cockpit/src/app/requests/page.tsx` |
+| Part                     | Path                                            |
+| ------------------------ | ----------------------------------------------- |
+| Frame                    | `apps/cockpit/src/components/cockpit-frame.tsx` |
+| Where it wraps the pages | `apps/cockpit/src/app/layout.tsx`               |
+| Requests                 | `apps/cockpit/src/app/requests/page.tsx`        |
 
 ## The design for this app
 

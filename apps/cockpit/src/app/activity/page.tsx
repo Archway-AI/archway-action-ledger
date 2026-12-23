@@ -151,8 +151,7 @@ export default function ActivityPage() {
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ds-foreground">Activity</h1>
-          <p className="mt-0.5 text-sm text-ds-muted">
+          <p className="text-sm text-ds-muted">
             Recent agent actions, outcomes, and your feedback.
           </p>
         </div>
