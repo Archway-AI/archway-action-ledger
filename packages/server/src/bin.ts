@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createApp } from "./app.ts";
 import { createActionLedgerAuth } from "./auth.ts";
+import { readConsoleOidcConfigFromEnv } from "./console-oidc.ts";
 import { createPool, runMigrations } from "./db/client.ts";
 import { serveHttp } from "./serve.ts";
 import { createActionLedgerService } from "./service.ts";
@@ -48,6 +49,7 @@ async function main() {
 
   const googleId = process.env["GOOGLE_CLIENT_ID"];
   const googleSecret = process.env["GOOGLE_CLIENT_SECRET"];
+  const consoleOidc = readConsoleOidcConfigFromEnv(process.env);
   const auth = createActionLedgerAuth({
     pool,
     origin,
@@ -56,6 +58,7 @@ async function main() {
     ...(googleId && googleSecret
       ? { google: { clientId: googleId, clientSecret: googleSecret } }
       : {}),
+    ...(consoleOidc ? { consoleOidc } : {}),
   });
 
   const slackToken = process.env["SLACK_BOT_TOKEN"];

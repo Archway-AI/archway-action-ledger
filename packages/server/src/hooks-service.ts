@@ -72,7 +72,7 @@ export interface HooksServiceDeps {
   ) => Promise<ReceiptRecord>;
   readonly requireMember: (
     orgId: string,
-    userId: string,
+    human: HumanPrincipal,
     allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[],
   ) => Promise<"owner" | "admin" | "approver" | "viewer">;
   readonly emitOrgEvent: (orgId: string, type: string, payload: Record<string, unknown>) => void;
@@ -612,7 +612,7 @@ export function createHooksService(deps: HooksServiceDeps) {
     input: RecordFeedbackInput,
     opts: { channel?: "cockpit" | "slack" } = {},
   ): Promise<{ feedback: FeedbackEntry; receipt: ReceiptRecord }> {
-    await deps.requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
+    await deps.requireMember(orgId, human, ["owner", "admin", "approver"]);
     const channel = opts.channel ?? "cockpit";
     const canTriggerDrift =
       input.signal === "direct" ||

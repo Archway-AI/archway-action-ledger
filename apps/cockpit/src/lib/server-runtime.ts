@@ -4,6 +4,7 @@ import {
   createApp,
   createPool,
   createSlackNotifier,
+  readConsoleOidcConfigFromEnv,
 } from "@archwayai/action-ledger-server";
 
 type FetchApp = { fetch: (req: Request) => Response | Promise<Response> };
@@ -69,6 +70,7 @@ function buildApp(
       const { origin, cockpitOrigin, trustedOrigins } = resolveRuntimeOrigins();
       const googleId = process.env["GOOGLE_CLIENT_ID"]?.trim();
       const googleSecret = process.env["GOOGLE_CLIENT_SECRET"]?.trim();
+      const consoleOidc = readConsoleOidcConfigFromEnv(process.env);
       const auth = createActionLedgerAuth({
         pool,
         origin,
@@ -77,6 +79,7 @@ function buildApp(
         ...(googleId && googleSecret
           ? { google: { clientId: googleId, clientSecret: googleSecret } }
           : {}),
+        ...(consoleOidc ? { consoleOidc } : {}),
       });
 
       const slackToken = process.env["SLACK_BOT_TOKEN"]?.trim();

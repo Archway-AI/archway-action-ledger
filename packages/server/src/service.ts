@@ -39,6 +39,7 @@ import {
   type ActionLedgerAuth,
   type HumanPrincipal,
 } from "./auth.ts";
+import { checkConsoleOidcOrgScope } from "./console-oidc.ts";
 import { withOrgTx } from "./db/client.ts";
 import { createHooksService } from "./hooks-service.ts";
 
@@ -496,12 +497,40 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
 
   async function requireMember(
     orgId: string,
-    userId: string,
+    human: HumanPrincipal,
     allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[],
   ): Promise<"owner" | "admin" | "approver" | "viewer"> {
+    if (human.authSource === "console_oidc") {
+      let orgRow: { id: string; slug: string } | null = null;
+      if (human.consoleOrgId && (human.mappedOrgId === undefined || human.mappedOrgId === orgId)) {
+        const orgRes = await cfg.pool.query<{ id: string; slug: string }>(
+          `SELECT id, slug FROM al_orgs WHERE id = $1 LIMIT 1`,
+          [orgId],
+        );
+        orgRow = orgRes.rows[0] ?? null;
+      }
+      const check = checkConsoleOidcOrgScope({
+        orgId,
+        consoleOrgId: human.consoleOrgId,
+        mappedOrgId: human.mappedOrgId,
+        orgRole: human.orgRole,
+        orgRow,
+        allowedRoles,
+      });
+      if (!check.ok) {
+        throw new ServiceError(check.status, {
+          code: check.code,
+          message: check.message,
+          retryable: false,
+          next_action: check.nextAction,
+        });
+      }
+      return check.role;
+    }
+
     const res = await cfg.pool.query<{ role: "owner" | "admin" | "approver" | "viewer" }>(
       `SELECT role FROM al_lookup_member_role($1, $2)`,
-      [orgId, userId],
+      [orgId, human.userId],
     );
     const role = res.rows[0]?.role;
     if (!role) {
@@ -963,9 +992,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
                 decline_reason: string | null;
                 approver_label: string;
               }>(
-                `SELECT d.verdict, d.decline_reason, COALESCE(NULLIF(u.name, ''), u.email) AS approver_label
+                `SELECT d.verdict, d.decline_reason,
+                        COALESCE(NULLIF(u.name, ''), NULLIF(u.email, ''), d.approver_user_id) AS approver_label
                  FROM al_decisions d
-                 JOIN "user" u ON u.id = d.approver_user_id
+                 LEFT JOIN "user" u ON u.id = d.approver_user_id
                  WHERE d.org_id = $1 AND d.action_id = $2
                  LIMIT 1`,
                 [agent.orgId, result.action.id],
@@ -1008,7 +1038,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       expectedSlackTs?: string;
     } = { channel: "cockpit" },
   ): Promise<{ action: ActionView; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver"]);
 
     const isPenalizedDecline = input.verdict === "decline" && input.declineReason !== "timing_only";
 
@@ -1188,7 +1218,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           ts: out.slackTs,
           action: out.action,
           verdict: input.verdict,
-          approverLabel: human.name || human.email,
+          approverLabel: human.name || human.email || human.userId,
           declineReason: input.declineReason ?? null,
         });
       } catch {}
@@ -1476,7 +1506,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     actionId: string,
     input: ReconcileActionInput,
   ): Promise<{ action: ActionView; receipt: ReceiptRecord; reconciliationNote: string | null }> {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
       const res = await client.query<ActionRow>(
@@ -1602,7 +1632,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       "viewer",
     ],
   ): Promise<string> {
-    return requireMember(orgId, human.userId, allowedRoles);
+    return requireMember(orgId, human, allowedRoles);
   }
 
   async function getActionForHuman(
@@ -1610,7 +1640,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     actionId: string,
   ): Promise<{ action: ActionView; receipts: ReceiptRecord[] }> {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
       const res = await client.query<ActionRow>(
@@ -1652,7 +1682,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       limit?: number;
     } = {},
   ): Promise<ActionView[]> {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
     const skipSweep =
       (opts.status !== undefined && SWEEP_UNAFFECTED_STATUSES.has(opts.status)) ||
       opts.attestation === "agent_reported";
@@ -1802,7 +1832,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     input: KillSwitchInput,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human.userId, ["owner", "admin"]);
+    await requireMember(orgId, human, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const id = newId("killSwitch");
       await client.query(
@@ -1831,7 +1861,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     switchId: string,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human.userId, ["owner", "admin"]);
+    await requireMember(orgId, human, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const res = await client.query<{ id: string; scope: string; target: string | null }>(
         `UPDATE al_kill_switches
@@ -1870,7 +1900,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     rules: PolicyDocument["rules"],
   ): Promise<{ policy: PolicyDocument; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human.userId, ["owner", "admin"]);
+    await requireMember(orgId, human, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       await acquirePolicyLockTx(client, orgId);
       const cur = await client.query<{ version: number }>(
@@ -1914,7 +1944,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     agentId: string;
     receipt: ReceiptRecord;
   }> {
-    await requireMember(orgId, human.userId, ["owner", "admin"]);
+    await requireMember(orgId, human, ["owner", "admin"]);
     const id = newId("apiKey");
     const key = generateApiKeyToken(input.env ?? "live");
     const receipt = await withOrgTx(cfg.pool, orgId, async (client) => {
@@ -1942,7 +1972,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     keyId: string,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human.userId, ["owner", "admin"]);
+    await requireMember(orgId, human, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const res = await client.query<{ id: string; agent_id: string; key_prefix: string }>(
         `UPDATE al_api_keys
@@ -1977,6 +2007,22 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   }
 
   async function listOrgsForHuman(human: HumanPrincipal) {
+    if (human.authSource === "console_oidc") {
+      if (!human.consoleOrgId || (human.orgRole !== "owner" && human.orgRole !== "admin")) {
+        return [];
+      }
+      const res =
+        human.mappedOrgId !== undefined
+          ? await cfg.pool.query<{ id: string; slug: string; name: string }>(
+              `SELECT id, slug, name FROM al_orgs WHERE id = $1 LIMIT 1`,
+              [human.mappedOrgId],
+            )
+          : await cfg.pool.query<{ id: string; slug: string; name: string }>(
+              `SELECT id, slug, name FROM al_orgs WHERE id = $1 OR slug = $1 ORDER BY created_at ASC LIMIT 1`,
+              [human.consoleOrgId],
+            );
+      return res.rows.map((row) => ({ ...row, role: human.orgRole! }));
+    }
     const res = await cfg.pool.query<{ id: string; slug: string; name: string; role: string }>(
       `SELECT id, slug, name, role FROM al_list_user_orgs($1)`,
       [human.userId],
@@ -1985,7 +2031,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   }
 
   async function getControlsForHuman(human: HumanPrincipal, orgId: string) {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       const policy = await loadActivePolicyTx(client, orgId);
       const switches = await loadActiveSwitchesTx(client, orgId);
@@ -2033,7 +2079,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   });
 
   async function getExecutiveBrief(human: HumanPrincipal, orgId: string) {
-    await requireMember(orgId, human.userId, ["owner", "admin", "approver", "viewer"]);
+    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       const policy = await loadActivePolicyTx(client, orgId);
       const counts = await client.query<{ status: string; count: string }>(
@@ -2061,10 +2107,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         approver_name: string;
       }>(
         `SELECT d.id, d.action_id, d.verdict, d.channel, d.decline_reason, d.created_at,
-                a.action, a.target, u.name AS approver_name
+                a.action, a.target,
+                COALESCE(NULLIF(u.name, ''), NULLIF(u.email, ''), d.approver_user_id) AS approver_name
          FROM al_decisions d
          JOIN al_actions a ON a.id = d.action_id AND a.org_id = d.org_id
-         JOIN "user" u ON u.id = d.approver_user_id
+         LEFT JOIN "user" u ON u.id = d.approver_user_id
          WHERE d.org_id = $1
          ORDER BY d.created_at DESC
          LIMIT 25`,

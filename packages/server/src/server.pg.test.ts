@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, sign, type JsonWebKey } from "node:crypto";
 import {
   ARCHWAY_API_VERSION,
   ARCHWAY_VERSION_HEADER,
@@ -1973,6 +1973,181 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(openapiRes.status).toBe(200);
       const openapi = (await openapiRes.json()) as { paths: Record<string, unknown> };
       expect(openapi.paths["/v1/attention"]).toBeDefined();
+    });
+
+    it("verifies Console OIDC human Bearer JWT end-to-end against Postgres without user FK breakage, enforces org scoping and dual-credential rejection", async () => {
+      const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const jwk: JsonWebKey = {
+        ...(publicKey.export({ format: "jwk" }) as JsonWebKey),
+        kid: "pg-console-key-1",
+        use: "sig",
+        alg: "RS256",
+      };
+      const issuer = "https://console.example.test";
+      const audience = "https://ledger.example.test";
+      const signConsoleJwt = (claims: Record<string, unknown>) => {
+        const header = Buffer.from(
+          JSON.stringify({ alg: "RS256", kid: "pg-console-key-1", typ: "at+jwt" }),
+        ).toString("base64url");
+        const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const sig = sign("sha256", Buffer.from(`${header}.${payload}`, "ascii"), privateKey);
+        return `${header}.${payload}.${sig.toString("base64url")}`;
+      };
+
+      const oidcAuth = createActionLedgerAuth({
+        pool,
+        origin: "http://localhost:4100",
+        secret: AUTH_SECRET,
+        trustedOrigins: ["http://localhost:4100", COCKPIT_ORIGIN],
+        consoleOidc: {
+          issuer,
+          audience,
+          jwks: { keys: [jwk] },
+          orgMap: { console_org_acme: orgA.orgId },
+          nowMs: () => fakeNow.getTime(),
+        },
+      });
+      const oidcService = createActionLedgerService({
+        pool,
+        auth: oidcAuth,
+        warrantSecret: WARRANT_SECRET,
+        cockpitOrigin: COCKPIT_ORIGIN,
+        slack: mockSlack,
+        now: () => fakeNow,
+      });
+      const oidcApp = createApp({
+        auth: oidcAuth,
+        service: oidcService,
+        origin: "http://localhost:4100",
+        cockpitOrigin: COCKPIT_ORIGIN,
+        slackSigningSecret: SLACK_SECRET,
+      });
+
+      const nowSec = Math.floor(fakeNow.getTime() / 1000);
+      const validJwt = signConsoleJwt({
+        iss: issuer,
+        aud: audience,
+        sub: "usr_oidc_ops",
+        org_id: "console_org_acme",
+        org_role: "admin",
+        actor_kind: "person",
+        email: "ops@acme.test",
+        name: "Console Operator",
+        iat: nowSec - 10,
+        exp: nowSec + 600,
+      });
+
+      const propRes = await oidcApp.request("/v1/actions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${orgA.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "gorgias.note.add",
+          target: "ticket:oidc-1",
+          input: { ticketId: "oidc-1", body: "Console OIDC approval test" },
+        }),
+      });
+      expect(propRes.status).toBe(202);
+      const { action } = (await propRes.json()) as {
+        action: { id: string; payloadSha256: string };
+      };
+
+      const meRes = await oidcApp.request("/v1/me", {
+        headers: { authorization: `Bearer ${validJwt}` },
+      });
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as {
+        user: { userId: string; authSource: string };
+        orgs: Array<{ id: string; role: string }>;
+      };
+      expect(meJson.user.userId).toBe("console:usr_oidc_ops");
+      expect(meJson.user.authSource).toBe("console_oidc");
+      expect(meJson.orgs).toEqual([
+        { id: orgA.orgId, slug: "acme-brand", name: "Acme Brand", role: "admin" },
+      ]);
+
+      // Cross-org access with Org A Console JWT -> 403 org_mismatch.
+      const crossOrgRes = await oidcApp.request(`/v1/orgs/${orgB.orgId}/actions`, {
+        headers: { authorization: `Bearer ${validJwt}` },
+      });
+      expect(crossOrgRes.status).toBe(403);
+      expect(((await crossOrgRes.json()) as { code: string }).code).toBe("org_mismatch");
+
+      // Dual credentials (real Better Auth cookie + valid Console JWT) -> 401 fail-closed.
+      const dualRes = await oidcApp.request(`/v1/orgs/${orgA.orgId}/actions`, {
+        headers: {
+          cookie: orgA.cookie,
+          authorization: `Bearer ${validJwt}`,
+        },
+      });
+      expect(dualRes.status).toBe(401);
+      expect(((await dualRes.json()) as { code: string }).code).toBe(
+        "dual_credentials_not_allowed",
+      );
+
+      // Decide action via Console OIDC Bearer JWT without Origin header.
+      const decideRes = await oidcApp.request(
+        `/v1/orgs/${orgA.orgId}/actions/${action.id}/decide`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${validJwt}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            verdict: "approve",
+            payloadSha256: action.payloadSha256,
+          }),
+        },
+      );
+      expect(decideRes.status).toBe(200);
+
+      // Record human feedback via Console OIDC Bearer JWT without Origin header.
+      const fbRes = await oidcApp.request(`/v1/orgs/${orgA.orgId}/actions/${action.id}/feedback`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${validJwt}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ signal: "reinforce", note: "Approved via Console OIDC" }),
+      });
+      expect(fbRes.status).toBe(201);
+
+      // Executive brief includes Console OIDC decision via LEFT JOIN "user".
+      const briefRes = await oidcApp.request(`/v1/orgs/${orgA.orgId}/brief`, {
+        headers: { authorization: `Bearer ${validJwt}` },
+      });
+      expect(briefRes.status).toBe(200);
+      const briefJson = (await briefRes.json()) as {
+        notableDecisions: Array<{ actionId: string; actorLabel: string }>;
+      };
+      expect(
+        briefJson.notableDecisions.some(
+          (d) => d.actionId === action.id && d.actorLabel === "console:usr_oidc_ops",
+        ),
+      ).toBe(true);
+
+      // Engage and release kill switch via Console OIDC Bearer JWT.
+      const swRes = await oidcApp.request(`/v1/orgs/${orgA.orgId}/kill-switches`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${validJwt}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scope: "action", target: "oidc.drill", reason: "OIDC drill" }),
+      });
+      expect(swRes.status).toBe(201);
+      const { id: swId } = (await swRes.json()) as { id: string };
+      expect(
+        (
+          await oidcApp.request(`/v1/orgs/${orgA.orgId}/kill-switches/${swId}`, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${validJwt}` },
+          })
+        ).status,
+      ).toBe(200);
+
+      const chain = await oidcService.verifyOrgReceipts(orgA.orgId);
+      expect(chain.ok).toBe(true);
     });
   },
 );
