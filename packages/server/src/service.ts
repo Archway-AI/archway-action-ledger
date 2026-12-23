@@ -97,6 +97,12 @@ export interface ActionView {
   };
 }
 
+export interface AttentionSummary {
+  readonly orgId: string;
+  readonly pendingCount: number;
+  readonly generatedAt: string;
+}
+
 export interface SlackNotifier {
   postApprovalCard(params: {
     orgId: string;
@@ -2191,6 +2197,26 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     });
   }
 
+  /** Read-only pending-approval attention summary strictly scoped to `orgId`. */
+  async function getAttentionSummary(orgId: string): Promise<AttentionSummary> {
+    const ts = now();
+    return withOrgTx(cfg.pool, orgId, async (client) => {
+      const res = await client.query<{ pending_count: string }>(
+        `SELECT COUNT(*)::text AS pending_count
+         FROM al_actions
+         WHERE org_id = $1
+           AND status = 'pending_approval'
+           AND expires_at > $2`,
+        [orgId, ts],
+      );
+      return {
+        orgId,
+        pendingCount: Number(res.rows[0]?.pending_count ?? 0),
+        generatedAt: ts.toISOString(),
+      };
+    });
+  }
+
   return {
     events,
     bootstrapOrg,
@@ -2206,6 +2232,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     reconcileAction,
     getActionForAgent,
     getActionForHuman,
+    getAttentionSummary,
     assertHumanMember,
     listActionsForHuman,
     listReceipts,

@@ -361,6 +361,11 @@ export function createApp(opts: AppOptions) {
             summary: "Attach or update delayed real-world outcome & trace pointer (machine)",
           },
         },
+        "/v1/attention": {
+          get: {
+            summary: "Fetch pending approval attention count for the caller organization (machine)",
+          },
+        },
         "/v1/feedback": {
           get: {
             summary:
@@ -441,6 +446,21 @@ export function createApp(opts: AppOptions) {
     const body = await parseJson(c, UpdateOutcomeInputSchema);
     const out = await opts.service.updateActionOutcome(agent, c.req.param("id"), body);
     return c.json(out);
+  });
+
+  app.get("/v1/attention", async (c) => {
+    const agent = await requireAgent(c, "actions:read");
+    if (c.req.query("orgId") !== undefined || c.req.query("org_id") !== undefined) {
+      throw new ServiceError(400, {
+        code: "validation_error",
+        message:
+          "Query parameter 'orgId' is not accepted; /v1/attention is scoped strictly to the authenticated API key's organization.",
+        retryable: false,
+        next_action: "Remove the 'orgId' query parameter and retry.",
+      });
+    }
+    const summary = await opts.service.getAttentionSummary(agent.orgId);
+    return c.json(summary);
   });
 
   app.get("/v1/feedback", async (c) => {
