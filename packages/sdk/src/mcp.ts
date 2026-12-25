@@ -155,7 +155,7 @@ export async function handleMcpRequest(ledger: ActionLedgerClient, req: JsonRpcR
       result: {
         protocolVersion: requestedVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "archway-action-ledger", version: "0.2.1" },
+        serverInfo: { name: "archway-action-ledger", version: "0.2.2" },
       },
     };
   }
