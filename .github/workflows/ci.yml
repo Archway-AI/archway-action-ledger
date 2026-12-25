@@ -13,8 +13,29 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  verify:
-    name: Verify (Node ${{ matrix.node }})
+  dco:
+    name: DCO check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: DCO check (PRs)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          node scripts/dco-check.ts "${BASE_SHA}..${HEAD_SHA}"
+
+  verify-run:
+    name: Verify suite (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -38,7 +59,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -53,9 +73,27 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/archway_action_ledger_test
         run: pnpm test:pg
-      - name: DCO check (PRs)
-        if: github.event_name == 'pull_request'
+
+  # Branch protection requires "Verify (Node 24)" and "Verify (Node 26)".
+  # Enforce both the Node suite and PR DCO check in both required contexts.
+  verify:
+    name: Verify (Node ${{ matrix.node }})
+    needs: [dco, verify-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    steps:
+      - name: Require suite and PR DCO verification to pass
         env:
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/dco-check.ts "origin/${BASE_REF}..${HEAD_SHA}"
+          EVENT_NAME: ${{ github.event_name }}
+          DCO_RESULT: ${{ needs.dco.result }}
+          SUITE_RESULT: ${{ needs.verify-run.result }}
+        run: |
+          test "$SUITE_RESULT" = success
+          if [ "$EVENT_NAME" = pull_request ]; then
+            test "$DCO_RESULT" = success
+          fi
