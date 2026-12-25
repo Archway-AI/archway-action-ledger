@@ -4,6 +4,25 @@ All notable changes to Archway Action Ledger (`@archwayai/action-ledger`, `@arch
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-25
+
+### Added
+
+- **Opt-in fail-closed Console OIDC human auth bridge (`@archwayai/action-ledger-server`)**: Added verified asymmetric Bearer JWT authentication (`RS256`, `ES256`, `EdDSA`) for `actor_kind=person` with `owner`/`admin` `org_role` alongside Better Auth sessions. Enforces strict anti-self-approval, dual-credential rejection, bounded JWKS fetching with a 30-second single-flight refresh cooldown, strict org mapping, `LEFT JOIN` user queries for `console:<sub>` audit principals, and a self-contained `ConsoleOidcJwk` type export.
+- **Tenant-scoped attention summary (`GET /v1/attention`)**: Added read-only machine endpoint (`actions:read`) returning `{ orgId, pendingCount, generatedAt }` strictly scoped to the caller API key's organization, failing closed with `400` if `orgId` or `org_id` query parameters are passed.
+- **Cockpit shared Archway frame, multi-org switcher, Google OAuth & formal TLA+ models**: Migrated Cockpit onto `@archwayai/ui` `AppFrame` (teal preset, `console="none"`, pre-sign-in light/dark mode switch, `Approvals` nav), added persistent multi-organization switching (`?org=` + `sessionStorage`) and conditional "Continue with Google" sign-in with trusted account linking, and checked in five TLA+ formal verification skills/models (`.agents/skills/verify-*`) plus `DESIGN.md`.
+
+### Fixed
+
+- **Pre-flight warrant execution lease (TLA+ finding)**: `POST /v1/warrants/verify` now atomically claims `approved -> executing` under `FOR UPDATE` (checking caller agent ownership or `actions:proxy` scope) and rejects concurrent or retried pre-flight claims with `409 warrant_already_executing`, preventing duplicate external side effects.
+- **Slack approval card freeze race (TLA+ finding)**: `proposeAction` now re-checks action status in Postgres after saving `slack_channel` and `slack_ts`; if a human decided the action while the Slack card was in flight, it immediately calls `updateDecisionCard` so stale interactive buttons cannot remain active.
+- **Autonomy auto-demotion enforcement (TLA+ finding)**: Added `enforceAutoDemotionTx` (with deadlock-free lock ordering `al_idem < al_policy < al_receipts`) to atomically demote `policy_autonomous_capped` `auto` rules in `al_policies` and emit `policy.updated` whenever a rollback outcome (`reverted` / `negative`) or >15% drift from penalized declines, corrections, or directions occurs.
+- **Cockpit ergonomics & deep-link proof**: Fixed unbroken `.aui-mono` wrapping on mobile, avoided duplicate terminal periods in sign-in error banners, streamlined dashboard copy, and enriched deep-linked `/requests?action=` inspection cards.
+
+### Dependencies
+
+- Bumped `apps/cockpit` `@archwayai/ui` from `^0.12.0` to `^0.14.0`.
+
 ## [0.2.1] - 2026-12-18
 
 ### Performance

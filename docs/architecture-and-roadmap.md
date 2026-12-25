@@ -43,11 +43,12 @@ Size and clean-room limits live in [`scripts/budget-check.ts`](../scripts/budget
 
 ## 5. Roadmap
 
-### Shipped in `v0.1` and `v0.2` (current release `v0.2.1`)
+### Shipped in `v0.1` and `v0.2` (current release `v0.2.2`)
 
 - Core library (`@archwayai/action-ledger-core`), Hono HTTP server with Postgres `FORCE ROW LEVEL SECURITY` and Slack Model D (`@archwayai/action-ledger-server`), TypeScript SDK, Vercel AI SDK `governedTool`, 7-tool agent-safe stdio MCP server, and `action-ledger` CLI (`@archwayai/action-ledger`).
 - Observe-first capture (`POST /v1/actions/record`, `ledger.record`, `ledger.wrap`), delayed outcome updates (`POST /v1/actions/:id/outcome`, `ledger.outcome`), pointer-only external trace links, append-only human feedback (`al_feedback`, `POST /v1/orgs/:orgId/actions/:id/feedback`, `GET /v1/feedback` in JSON, markdown, and JSONL), and Claude Code and Codex CLI hooks (`hook install`, `pre`, `post`, `context`).
 - Performance release `v0.2.1` with O(1) receipt pagination, collapsed SQL evaluation round trips, batched receipt appends, covering partial indexes (`0003_perf_indexes.sql`), and faster RFC 8785 hashing.
+- Reliability and Console integration release `v0.2.2` with TLA+-verified state-machine fixes (pre-flight warrant execution lease, Slack card freeze race, autonomy auto-demotion), tenant-scoped `GET /v1/attention`, opt-in fail-closed Console OIDC human auth bridge, and Cockpit on `@archwayai/ui` `AppFrame`.
 - 5-view Next.js 16 Cockpit on `@archwayai/ui` (`/requests`, `/activity`, `/ledger`, `/brief`, `/controls`) with multi-organization switching, Google OAuth sign-in, `<ImpactPreview />`, `<EvidenceThumb />`, and live per-agent autonomy rollups.
 - Single-origin Vercel and Neon deployment kit (`docs/deploy-vercel-neon.md`, `scripts/setup-app-role.sql`, `pnpm bootstrap:org`, `pnpm smoke:live`), 17-vector cross-language conformance suite, `pnpm pack:check`, and Official MCP Registry publishing (`io.github.Archway-AI/action-ledger`).
 
