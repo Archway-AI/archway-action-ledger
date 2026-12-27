@@ -10,15 +10,22 @@ import { PageActions } from "@archwayai/ui/frame";
 import { Button, Facts, DataTable, FilterChips, Badge, Disclosure } from "@archwayai/ui/ui";
 import { RouteButton } from "../../components/route-button";
 import { failure, cockpitApi, type CockpitReceipt } from "../../lib/api";
-import { receiptProblem, humanizeReceiptVerb, humanizeReceiptDetails } from "../../lib/format";
+import {
+  newestFirst,
+  receiptProblem,
+  humanizeReceiptVerb,
+  humanizeReceiptDetails,
+} from "../../lib/format";
 import {
   date,
   actorName,
   label,
   matches,
   useWorkspace,
+  usePageRead,
   useResource,
-  useParam,
+  useRecordParam,
+  LoadFailure,
   Load,
   LoadingLine,
   Notice,
@@ -45,17 +52,18 @@ export default function LedgerPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("");
   const [actor, setActor] = useState("");
-  const [id, select] = useParam("receipt");
+  const [id, select, remember] = useRecordParam("receipt");
   const [more, setMore] = useState<CockpitReceipt[]>([]);
   const ledger = useResource(
     useCallback(() => cockpitApi.listReceipts(orgId, { limit: 200, verify: true }), [orgId]),
   );
+  const { notice, retry } = usePageRead(ledger);
   const recent = useResource(
     useCallback(() => cockpitApi.listActions(orgId, { limit: 100 }), [orgId]),
   );
-  const list = [
-    ...new Map([...(ledger.data?.receipts ?? []), ...more].map((r) => [r.seq, r])).values(),
-  ].toReversed();
+  const list = newestFirst(
+    new Map([...(ledger.data?.receipts ?? []), ...more].map((r) => [r.seq, r])).values(),
+  );
   const found = list.find((r) => String(r.seq) === id);
   const validSequence = Number.isSafeInteger(+id) && +id > 0;
   const single = useResource(
@@ -113,36 +121,42 @@ export default function LedgerPage() {
       ? record.body["prefix"]
       : "";
   const check =
-    verification &&
-    (verification.ok ? (
-      <div className="flex flex-wrap justify-between gap-2">
-        <Badge tone="ok">{verification.count.toLocaleString("en-US")} receipts checked</Badge>
-        <small>Each receipt links to the one before it, so a change shows.</small>
-      </div>
-    ) : (
-      <div role="alert" className="stack">
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line px-3 py-2">
-          <TriangleAlert size={16} aria-hidden />
-          <div className="min-w-0 flex-1 text-ds-foreground">
-            {!problems.length && <strong>Receipt chain check failed. </strong>}
-            {problems.map((problem, i) => (
-              <span key={i}>
-                <strong>{problem.title}</strong> {problem.detail}{" "}
-              </span>
-            ))}
-            <span className="text-ds-muted">
-              The record may have changed. Export the receipts and ask an owner to look.
-            </span>
-          </div>
-          <Button onClick={ledger.refresh}>Check again</Button>
+    verification || (!ledger.data && !ledger.error) ? (
+      !verification || verification.ok ? (
+        <div className="flex flex-wrap justify-between gap-2">
+          {verification ? (
+            <Badge tone="ok">{verification.count.toLocaleString("en-US")} receipts checked</Badge>
+          ) : (
+            <Badge>Checking receipts</Badge>
+          )}
+          <small>Each receipt links to the one before it, so a change shows.</small>
         </div>
-        {[...failures].map((seq) => (
-          <strong key={seq}>● Check failed at receipt {seq}</strong>
-        ))}
-      </div>
-    ));
+      ) : (
+        <div role="alert" className="stack">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line px-3 py-2">
+            <TriangleAlert size={16} aria-hidden />
+            <div className="min-w-0 flex-1 text-ds-foreground">
+              {!problems.length && <strong>Receipt chain check failed. </strong>}
+              {problems.map((problem, i) => (
+                <span key={i}>
+                  <strong>{problem.title}</strong> {problem.detail}{" "}
+                </span>
+              ))}
+              <span className="text-ds-muted">
+                The record may have changed. Export the receipts and ask an owner to look.
+              </span>
+            </div>
+            <Button onClick={ledger.refresh}>Check again</Button>
+          </div>
+          {[...failures].map((seq) => (
+            <strong key={seq}>● Check failed at receipt {seq}</strong>
+          ))}
+        </div>
+      )
+    ) : null;
   return (
-    <div className="stack">
+    <div className="stack" onClickCapture={remember}>
+      {notice}
       <PageActions>
         <Button variant="secondary" onClick={() => downloadBundle(orgId, setExportError)}>
           Export
@@ -246,14 +260,10 @@ export default function LedgerPage() {
         </Notice>
       )}
       {!ledger.data && ledger.error ? (
-        <EmptyState
+        <LoadFailure
+          resource={{ ...ledger, refresh: retry }}
+          title="Could not load receipts"
           className="md:pt-9"
-          role="alert"
-          icon={<TriangleAlert />}
-          title={ledger.issue === "slow" ? "Still loading" : "Could not load receipts"}
-          description={ledger.error}
-          secondaryLabel="Try again"
-          onSecondary={ledger.refresh}
         />
       ) : ledger.data && !rows.length ? (
         <EmptyState

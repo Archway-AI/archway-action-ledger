@@ -13,6 +13,7 @@ import {
   mayManage,
   requestLeave,
   Workspace,
+  LoadFailure,
   Load,
   RefreshNotice,
   Notice,
@@ -302,6 +303,7 @@ function OrganizationFrame({
   }, [org, controls.refresh, requests.refresh]);
   const count = attention(requests.data);
   const page = PAGES.find((item) => item.href === pathname) ?? APPROVALS;
+  const controlPage = page === RULES || page === STOPS || page === AGENTS;
   const [recent, setRecent] = useState<(typeof PAGES)[number][]>([]);
   useEffect(() => {
     if (org && page.href === pathname)
@@ -406,25 +408,13 @@ function OrganizationFrame({
       <div className="min-w-0 space-y-6">
         {org && (
           <>
-            {!controls.data &&
-            controls.error &&
-            [RULES, STOPS, AGENTS].some((p) => p.id === page.id) ? (
-              <EmptyState
-                role="alert"
-                icon={<TriangleAlert />}
-                title={
-                  controls.issue === "slow"
-                    ? "Still loading"
-                    : page === STOPS
-                      ? "Could not load controls"
-                      : "Could not load " + page.label
-                }
-                description={controls.error}
-                secondaryLabel="Try again"
-                onSecondary={controls.refresh}
+            {!controls.data && controls.error && controlPage ? (
+              <LoadFailure
+                resource={controls}
+                title={"Could not load " + (page === STOPS ? "controls" : page.label)}
               />
             ) : (
-              (controls.error || [RULES, STOPS, AGENTS].some((p) => p.id === page.id)) &&
+              (controlPage || (controls.error && (page === GENERAL || page === EXPORT))) &&
               (page === STOPS && controls.data && controls.error ? (
                 <RefreshNotice
                   resource={controls}

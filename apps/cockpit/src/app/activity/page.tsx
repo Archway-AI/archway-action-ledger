@@ -5,7 +5,7 @@ import { useWriteLock } from "../../lib/use-write-lock";
 import { failure } from "../../lib/api";
 import { Panel } from "../../components/panel";
 import { EmptyState } from "@archwayai/ui/ui";
-import { Clock, Search, TriangleAlert } from "lucide-react";
+import { Clock, Search } from "lucide-react";
 import Link from "next/link";
 import { withOrgParam } from "../../lib/org-selection";
 import { useState, useCallback } from "react";
@@ -41,18 +41,20 @@ import {
   date,
   label,
   matches,
-  agentName,
+  agentOptions,
   agentLabel,
   requestLeave,
   useGuard,
   useWorkspace,
+  usePageRead,
   useResource,
-  useParam,
+  useRecordParam,
+  LoadFailure,
   Load,
   Notice,
   RefreshNotice,
 } from "../../components/workspace";
-type ActivityFilter = "all" | "agent_reported" | "policy_auto" | "warrant_governed" | "violations";
+type ActivityFilter = keyof typeof filters;
 
 const REASON_CHIPS: readonly CockpitFeedbackReasonCode[] = [
   "great_judgment",
@@ -102,7 +104,7 @@ export default function ActivityPage() {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [q, setQ] = useState("");
   const [agent, setAgent] = useState("");
-  const [id, select] = useParam("action");
+  const [id, select, remember] = useRecordParam("action");
   const toast = useToast();
   const feed = useResource(
     useCallback(async () => {
@@ -121,6 +123,7 @@ export default function ActivityPage() {
     }, [filter, org.id]),
     true,
   );
+  const { notice, retry } = usePageRead(feed);
   const actions = feed.data?.actions ?? [];
   const pinned = actions.find((a) => a.id === id);
   const detail = useResource(
@@ -157,36 +160,34 @@ export default function ActivityPage() {
       (!agent || a.agentId === agent) &&
       matches(q, label(a), a.target, a.action, a.agentName, a.agentId, state(a)),
   );
-  const agents = [...new Map(actions.map((a) => [a.agentId, a.agentName])).entries()];
   const feedback = (a: CockpitAction) =>
     summarizeFeedback(feed.data?.feedback.filter((f) => f.actionId === a.id) ?? [])
       .map((f) => f.label + (f.count > 1 ? " × " + f.count : ""))
       .join(", ");
   const selectedFilter = feed.error && feed.data ? feed.data.filter : filter;
+  const [moreOpen, setMoreOpen] = useState(false);
   function changeFilter(v: ActivityFilter) {
+    setMoreOpen(false);
     if (v === filter && feed.error) void feed.refresh();
     else setFilter(v);
     setAgent("");
     setExpanded(false);
   }
+  const chips = { value: selectedFilter, onValueChange: changeFilter };
+  const option = (value: ActivityFilter) => ({ value, label: filters[value] });
   function review(a: CockpitAction) {
     if (a.id !== id) requestLeave(() => select(a.id));
   }
   return (
-    <div className="stack">
+    <div className="stack" onClickCapture={remember}>
+      {notice}
       <ListFilter
         label="Search activity"
         query={q}
         onSearch={setQ}
         menu={{
           label: "Agent",
-          options: [
-            { value: "", label: "All agents" },
-            ...agents.map(([value]) => ({
-              value,
-              label: agentName(value, actions),
-            })),
-          ],
+          options: agentOptions(actions, actions),
           value: agent,
           onValueChange: setAgent,
         }}
@@ -194,26 +195,18 @@ export default function ActivityPage() {
         <div className="max-w-80 sm:hidden">
           <FilterChips<ActivityFilter>
             label="Activity"
-            value={selectedFilter}
-            onValueChange={changeFilter}
-            options={(Object.keys(filters) as ActivityFilter[]).map((value) => ({
-              value,
-              label: filters[value],
-            }))}
+            {...chips}
+            options={(Object.keys(filters) as ActivityFilter[]).map(option)}
             className="flex-wrap gap-y-2"
           />
         </div>
         <div className="hidden sm:flex gap-2 items-center">
           <FilterChips<ActivityFilter>
             label="Activity"
-            value={selectedFilter}
-            onValueChange={changeFilter}
-            options={[
-              { value: "all", label: "All" },
-              { value: "violations", label: "Alerts" },
-            ]}
+            {...chips}
+            options={[option("all"), option("violations")]}
           />
-          <Popover>
+          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
             <PopoverTrigger asChild>
               <Button size="sm" variant="ghost">
                 {selectedFilter === "all" || selectedFilter === "violations"
@@ -224,10 +217,9 @@ export default function ActivityPage() {
             <PopoverContent aria-label="How" className="p-2">
               <FilterChips<ActivityFilter>
                 label="How"
-                value={selectedFilter}
-                onValueChange={changeFilter}
+                {...chips}
                 options={(["agent_reported", "policy_auto", "warrant_governed"] as const).map(
-                  (value) => ({ value, label: filters[value] }),
+                  option,
                 )}
               />
             </PopoverContent>
@@ -246,14 +238,10 @@ export default function ActivityPage() {
             detail="Showing the last loaded actions and feedback."
           />
         ) : (
-          <EmptyState
+          <LoadFailure
+            resource={{ ...feed, refresh: retry }}
+            title="Could not load activity"
             className="md:pt-9"
-            role="alert"
-            icon={<TriangleAlert />}
-            title={feed.issue === "slow" ? "Still loading" : "Could not load activity"}
-            description={feed.error}
-            secondaryLabel="Try again"
-            onSecondary={feed.refresh}
           />
         ))}
 

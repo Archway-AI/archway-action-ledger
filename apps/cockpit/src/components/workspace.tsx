@@ -6,12 +6,16 @@ import {
   useContext,
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useRef,
   type ReactNode,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   Button,
+  Badge,
+  EmptyState,
   DataTable,
   Dialog,
   DialogContent,
@@ -19,6 +23,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@archwayai/ui/ui";
+import { usePhoneLayout } from "./panel";
 import { useWriteLock } from "../lib/use-write-lock";
 import {
   ApiError,
@@ -122,6 +127,62 @@ export function Notice({ children, action }: { children: ReactNode; action?: Rea
     </div>
   );
 }
+// When both initial reads fail the same way, one retry must recover both.
+export function usePageRead<T>(resource: ReturnType<typeof useResource<T>>) {
+  const { controls } = useWorkspace();
+  const shared =
+    !controls.data &&
+    !resource.data &&
+    !!controls.error &&
+    controls.error === resource.error &&
+    controls.issue === resource.issue;
+  return {
+    notice: controls.error && !shared ? <Load resource={controls} /> : null,
+    retry: () => {
+      if (shared) void controls.refresh();
+      return resource.refresh();
+    },
+  };
+}
+
+export function LoadFailure({
+  resource,
+  title,
+  className,
+}: {
+  resource: Pick<ReturnType<typeof useResource>, "error" | "issue" | "refresh">;
+  title: string;
+  className?: string;
+}) {
+  return (
+    <EmptyState
+      className={className}
+      role="alert"
+      icon={<TriangleAlert />}
+      title={resource.issue === "slow" ? "Still loading" : title}
+      description={resource.error}
+      secondaryLabel="Try again"
+      onSecondary={resource.refresh}
+    />
+  );
+}
+
+export function Success({ message }: { message: string }) {
+  return message ? (
+    <p role="status">
+      <Badge tone="ok">{message}</Badge>
+    </p>
+  ) : null;
+}
+
+export function agentOptions(rows: CockpitAction[], actions: CockpitAction[]) {
+  const ids = new Set(rows.map((a) => a.agentId));
+  return [
+    { value: "", label: "All agents" },
+    ...Array.from(ids, (value) => ({ value, label: agentName(value, actions) })),
+  ];
+}
+
 export function Load({
   resource,
 }: {
@@ -288,6 +349,27 @@ export function useParam(name: string) {
       history.replaceState(null, "", url);
     },
   ] as const;
+}
+// Capture before the phone page hides the list and clamps the window scroll.
+export function useRecordParam(name: "action" | "receipt" | "new") {
+  const [value, set] = useParam(name);
+  const phone = usePhoneLayout();
+  const origin = useRef<{ button: HTMLButtonElement; top: number } | null>(null);
+  // Safari can activate a button without making it the active element.
+  function remember(event: ReactMouseEvent) {
+    if (value || (!phone && name !== "new")) return;
+    const button = event.target instanceof Element && event.target.closest("button");
+    if (button) origin.current = { button, top: window.scrollY };
+  }
+  useLayoutEffect(() => {
+    if (value || !origin.current) return;
+    const { button, top } = origin.current;
+    origin.current = null;
+    if (!button.isConnected || document.querySelector('[aria-modal="true"]')) return;
+    window.scrollTo(0, top);
+    button.focus({ preventScroll: true });
+  }, [value]);
+  return [value, set, remember] as const;
 }
 export function mayManage(org: OrgSummary) {
   return org.role === "owner" || org.role === "admin";

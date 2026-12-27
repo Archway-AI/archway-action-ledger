@@ -1,5 +1,6 @@
 import type {
   CockpitAction,
+  CockpitReceipt,
   CockpitAttestation,
   CockpitFeedbackEntry,
   CockpitFeedbackSignal,
@@ -271,25 +272,6 @@ export function formatSentence(text: string): string {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-export function formatShortTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (!iso || Number.isNaN(date.getTime())) return "Not supplied";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-  return date.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
 const reasons: Record<string, string> = {
   body_digest_mismatch: "The contents do not match the recorded digest.",
 
@@ -315,4 +297,11 @@ export function receiptProblem(e: { seq: number; reason: string }) {
         ? ""
         : (reasons[reason] ?? e.reason.replaceAll("_", " ")),
   };
+}
+
+// Keep the original chain in verification order.
+export function newestFirst(receipts: Iterable<CockpitReceipt>) {
+  const copy = [...receipts];
+  copy.reverse();
+  return copy;
 }

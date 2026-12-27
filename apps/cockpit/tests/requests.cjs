@@ -17,7 +17,8 @@ async function open(t, scenario) {
   const button = (name) => page.getByRole("button", { name, exact: true }).last();
   const action = {
     orgId: "org",
-    action: "refund",
+    action: scenario === "shopify" ? "shopify.refund.create" : "refund",
+    ...(scenario === "shopify" && { amountCents: 5200, currency: "USD" }),
     target: "Order",
     risk: "standard",
     input: {},
@@ -120,6 +121,7 @@ async function open(t, scenario) {
     }
     if (key === "decide") {
       counts.writes++;
+      if (scenario === "shopify") return send({ action: { ...rows[0], status: "approved" } });
       if (scenario === "pauseRace") return send({ code: "kill_switch_active" }, 409);
       if (scenario === "offline") return route.abort();
       if (scenario === "forbidden") return send({}, 403);
@@ -785,6 +787,13 @@ test("an active pause cannot be dismissed in the request", async (t) => {
       .first()
       .evaluate((el) => getComputedStyle(el).color),
   );
+  assert.equal(
+    await notice
+      .locator("strong")
+      .first()
+      .evaluate((el) => getComputedStyle(el).color),
+    await page.locator("body").evaluate((el) => getComputedStyle(el).color),
+  );
   assert.ok(await button("Approve refund").isDisabled());
   assert.equal(await button("Dismiss").count(), 0);
 });
@@ -872,15 +881,16 @@ test("a pause during approval keeps its reason after the refusal is dismissed", 
   assert.ok(await button("Approve refund").isDisabled());
 });
 
-test("lost key reply warns before another attempt", async (t) => {
-  const { page, button } = await open(t, { endpoint: "api-keys", status: "offline", hits: 0 });
-  await page.goto(base + "/agents?new=1");
-  await page.getByLabel(/Key name/).fill("Warehouse");
-  await button("Create development key").click();
-  await page
-    .getByText("The key may have been created. Check the key list before trying again.")
-    .waitFor();
-});
+for (const status of ["offline", 502, 504])
+  test("lost key reply warns before another attempt " + status, async (t) => {
+    const { page, button } = await open(t, { endpoint: "api-keys", status, hits: 0 });
+    await page.goto(base + "/agents?new=1");
+    await page.getByLabel(/Key name/).fill("Warehouse");
+    await button("Create development key").click();
+    await page
+      .getByText("The key may have been created. Check the key list before trying again.")
+      .waitFor();
+  });
 test("activity receipt lookup retries without substituting Review", async (t) => {
   const { page, button } = await open(t, "activity");
   await page.route("**/receipts?*", (r) => r.abort(), { times: 1 });
@@ -1011,4 +1021,152 @@ test("phone authorization filters are visible and filter directly", async (t) =>
   await button("Asked first").click();
   await read;
   assert.equal(await button("Asked first").getAttribute("aria-pressed"), "true");
+});
+
+test("Shopify refund names the amount in review, confirmation and success", async (t) => {
+  const { page, button } = await open(t, "shopify");
+  await button("Open First refund").click();
+  await page.getByText("Refund $52.00", { exact: true }).waitFor();
+  await button("Decline").click();
+  await page.getByText(/\$52.00 on Order is not sent/).waitFor();
+  await button("Cancel").click();
+  await button("Approve refund").click();
+  await page.getByText("Refund $52.00 on Order?", { exact: true }).waitFor();
+  await button("Approve refund").click();
+  await page.getByText("Refund approved · Order, $52.00").first().waitFor();
+});
+
+for (const [path, scenario, name] of [
+  ["requests", "unknown", "Check result"],
+  ["activity", "activity", "Open Completed refund 2"],
+  ["ledger", "more", "Open Receipt 4"],
+  ["agents", "keys", "Create key"],
+])
+  test("phone Back restores focus and scroll on " + path, async (t) => {
+    const { page, button } = await open(t, scenario);
+    await page.setViewportSize({ width: 390, height: 560 });
+    if (path === "ledger")
+      await page.route("**/receipts?*", (r) =>
+        r.fulfill({
+          json: {
+            receipts: Array.from({ length: 12 }, (_, i) => ({
+              id: String(i),
+              seq: i + 1,
+              actorType: "human",
+              actorId: "self",
+              verb: "action.approved",
+              body: {},
+              createdAt: new Date().toISOString(),
+            })),
+            verification: { ok: true, count: 12, errors: [] },
+          },
+        }),
+      );
+    await page.goto(base + "/" + path);
+    const trigger = button(name);
+    await trigger.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await trigger.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const y = await page.evaluate(() => scrollY);
+    if (path === "ledger") assert.ok(y > 300);
+    // Some browsers activate buttons without focusing them.
+    if (path === "ledger") await trigger.evaluate((el) => el.click());
+    else await trigger.press("Enter");
+    await button("Back").click();
+    await trigger.waitFor();
+    await page.waitForFunction(
+      (el) => document.activeElement === el,
+      await trigger.elementHandle(),
+      { timeout: 1200 },
+    );
+    assert.equal(await page.evaluate(() => scrollY), y);
+  });
+
+test("closing the key dialog focuses Create key", async (t) => {
+  const { page, button } = await open(t);
+  await page.goto(base + "/agents");
+  await button("Create key").click();
+  await page.getByLabel(/Key name/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.waitForFunction(
+    (el) => document.activeElement === el,
+    await button("Create key").elementHandle(),
+    { timeout: 1200 },
+  );
+});
+
+test("choosing an Activity filter closes More", async (t) => {
+  const { page, button } = await open(t, "activity");
+  await page.goto(base + "/activity");
+  await button("More").click();
+  const menu = page.getByRole("dialog", { name: "How" });
+  await menu.getByRole("button", { name: "Asked first" }).click();
+  await menu.waitFor({ state: "hidden", timeout: 1200 });
+  await button("Asked first").waitFor();
+});
+
+for (const width of [390, 1440])
+  test("receipts reserve the check line at " + width, async (t) => {
+    const { page } = await open(t);
+    await page.setViewportSize({ width, height: 844 });
+    const { promise, resolve } = Promise.withResolvers();
+    await page.route("**/receipts?*", async (r) => {
+      await promise;
+      await r.fulfill({ json: { receipts: [], verification: { ok: true, count: 0, errors: [] } } });
+    });
+    await page.goto(base + "/ledger");
+    const search = page.getByPlaceholder("Search receipts");
+    await search.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const loadingBox = await search.boundingBox();
+    resolve();
+    await page.getByText("0 receipts checked").waitFor();
+    assert.equal((await search.boundingBox()).y, loadingBox.y);
+  });
+
+test("Brief reports a shared read failure once and retries both reads", async (t) => {
+  const { page, button } = await open(t);
+  await page.route("**/v1/orgs/org/**", (r) => {
+    return r.abort();
+  });
+  await page.goto(base + "/brief");
+  await page.getByText("Could not load the Brief").waitFor();
+  assert.equal(await page.getByRole("alert").filter({ hasText: "Try again" }).count(), 1);
+  await Promise.all([
+    page.waitForRequest("**/controls"),
+    page.waitForRequest("**/brief"),
+    button("Try again").click(),
+  ]);
+});
+
+test("unknown results describe a missing start time", async (t) => {
+  const { page } = await open(t);
+  await page.route("**/actions?status=outcome_unknown*", (r) =>
+    r.fulfill({
+      json: {
+        actions: [
+          {
+            id: "unknown",
+            status: "outcome_unknown",
+            createdAt: "",
+            action: "refund",
+            target: "Order",
+            agentId: "desk",
+            amountCents: null,
+            input: {},
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto(base + "/requests");
+  await page
+    .getByText(/No result reported/)
+    .first()
+    .waitFor();
+  assert.match(
+    await page.locator("main").innerText(),
+    /No result reported\. Start time not known\./,
+  );
 });

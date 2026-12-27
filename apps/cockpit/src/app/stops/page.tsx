@@ -12,6 +12,7 @@ import {
   words,
   knownAgents,
   Confirm,
+  Success,
   useWorkspace,
   useMutation,
   mayManage,
@@ -45,11 +46,7 @@ export default function StopsPage() {
   return (
     <div className="stack" data-unsaved={!!(reason || agentReason)}>
       {leaveDialog}
-      {message && (
-        <p role="status">
-          <Badge tone="ok">{message}</Badge>
-        </p>
-      )}
+      <Success message={message} />
       {!can && <p>Only owners and administrators can change stops.</p>}
       {!stops.length && <Badge tone="ok">No stops are on. Agents run as their rules allow.</Badge>}
       {globalStop && (

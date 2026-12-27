@@ -25,7 +25,10 @@ vi.mock("./components/workspace", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./components/workspace")>()),
   useResource: (read: () => Promise<unknown>) => {
     reads.push(read);
-    return { data: resources.shift(), error: "", refresh: vi.fn() };
+    const answer = resources.shift();
+    return answer instanceof Error
+      ? { error: answer.message, refresh: vi.fn() }
+      : { data: answer, error: "", refresh: vi.fn() };
   },
 }));
 // The shared panel portals its body into the browser frame after mount.
@@ -488,4 +491,32 @@ it("checks a decided receipt only when the verified event matches", () => {
   expect(decidedWithCheck("wrong", 1, true)).not.toContain("Checked");
   expect(decidedWithCheck(receipt.hash, 3, false, 3)).toContain("Chain check failed at receipt 3");
   expect(decidedWithCheck(receipt.hash, 1, false)).toContain("Check failed at receipt 1");
+});
+
+it("requests receipt verification and paging without URLSearchParams.size", async () => {
+  const prototype = URLSearchParams.prototype;
+  const size = Object.getOwnPropertyDescriptor(prototype, "size")!;
+  const fetch = vi.fn(async () => Response.json({ receipts: [] }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    Reflect.deleteProperty(prototype, "size");
+    await cockpitApi.listReceipts("org", { afterSeq: 0, limit: 200, verify: true });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/receipts?afterSeq=0&limit=200&verify=true"),
+      expect.anything(),
+    );
+  } finally {
+    Object.defineProperty(prototype, "size", size);
+    vi.unstubAllGlobals();
+  }
+});
+
+it("replaces a repeated Brief headline with retry guidance but keeps specific errors", () => {
+  const html = show(Brief, "", empty, new Error("Could not load brief."));
+  expect(html).toContain("Could not load the Brief");
+  expect(html).not.toContain("Could not load brief.");
+  expect(html).toContain("Try again to see organization totals and recent decisions.");
+  expect(show(Brief, "", empty, new Error("Check your organization."))).toContain(
+    "Check your organization.",
+  );
 });

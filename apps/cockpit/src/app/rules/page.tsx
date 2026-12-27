@@ -2,10 +2,11 @@
 import { useRef, useState } from "react";
 import { PageActions } from "@archwayai/ui/frame";
 import { ruleModes } from "../../lib/format";
-import { Badge, DataTable, Disclosure, Textarea, Button } from "@archwayai/ui/ui";
+import { DataTable, Disclosure, Textarea, Button } from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
 import {
   Notice,
+  Success,
   useWorkspace,
   useGuard,
   useMutation,
@@ -86,11 +87,7 @@ export default function RulesPage() {
           </Button>
         </PageActions>
       )}
-      {message && (
-        <p role="status">
-          <Badge tone="ok">{message}</Badge>
-        </p>
-      )}
+      <Success message={message} />
 
       {!can && <p>Only owners and administrators can change rules.</p>}
       {stale && (

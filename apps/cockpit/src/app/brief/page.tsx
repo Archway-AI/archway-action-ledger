@@ -3,7 +3,7 @@ import { TableName } from "../../components/table-name";
 import { downloadFeedback } from "../../lib/exports";
 import { useCallback } from "react";
 import { PageActions } from "@archwayai/ui/frame";
-import { Clock, TriangleAlert } from "lucide-react";
+import { Clock } from "lucide-react";
 import { EmptyState, DataTable, Badge, MetricStrip, Button } from "@archwayai/ui/ui";
 import Link from "next/link";
 import { cockpitApi, type BriefResponse } from "../../lib/api";
@@ -13,7 +13,9 @@ import {
   date,
   words,
   useWorkspace,
+  usePageRead,
   useResource,
+  LoadFailure,
   Load,
 } from "../../components/workspace";
 import { withOrgParam } from "../../lib/org-selection";
@@ -36,7 +38,11 @@ const rung = {
 export default function BriefPage() {
   const { org } = useWorkspace();
   const resource = useResource(useCallback(() => cockpitApi.getBrief(org.id), [org.id]));
+  const { notice, retry } = usePageRead(resource);
   const brief = resource.data;
+  const error = /^Could not load (the )?brief\.?$/i.test(resource.error)
+    ? "Try again to see organization totals and recent decisions."
+    : resource.error;
   const toolbar = (
     <PageActions>
       <Button
@@ -53,17 +59,15 @@ export default function BriefPage() {
     return resource.error ? (
       <>
         {toolbar}
-        <EmptyState
-          role="alert"
-          icon={<TriangleAlert />}
-          title={resource.issue === "slow" ? "Still loading" : "Could not load the Brief"}
-          description={resource.error}
-          secondaryLabel="Try again"
-          onSecondary={resource.refresh}
+        {notice}
+        <LoadFailure
+          resource={{ ...resource, error, refresh: retry }}
+          title="Could not load the Brief"
         />
       </>
     ) : (
       <div className="stack">
+        {notice}
         <MetricStrip
           className="max-sm:grid-cols-2"
           label="Organization totals"
@@ -86,6 +90,7 @@ export default function BriefPage() {
   return (
     <div className="stack" data-read-only="true">
       {toolbar}
+      {notice}
       <MetricStrip
         className="max-sm:grid-cols-2"
         label="Organization totals"

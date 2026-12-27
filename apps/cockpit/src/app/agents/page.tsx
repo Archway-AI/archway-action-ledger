@@ -15,12 +15,14 @@ import { DataTable, Input, Button, Badge, RadioGroup, SecretOnce } from "@archwa
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
 import {
   Confirm,
+  Success,
   useWorkspace,
   agentName,
   knownAgents,
   useMutation,
   mayManage,
   useParam,
+  useRecordParam,
   date,
   useGuard,
   requestLeave,
@@ -30,7 +32,7 @@ export default function AgentsPage() {
   const display = (id: string) => agentName(id, requests.data?.actions ?? []);
   const { run, busy, error, message, setError } = useMutation();
   const [agent, filter] = useParam("agent");
-  const [adding, add] = useParam("new");
+  const [adding, add, remember] = useRecordParam("new");
   const [name, setName] = useState("");
   const [id, setId] = useState("");
   const [env, setEnv] = useState<"dev" | "live">("dev");
@@ -60,18 +62,19 @@ export default function AgentsPage() {
       {leaveDialog}
       {can ? (
         <PageActions>
-          <Button variant="primary" disabled={busy} onClick={() => add("1")}>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClickCapture={remember}
+            onClick={() => add("1")}
+          >
             Create key
           </Button>
         </PageActions>
       ) : (
         <p>Only owners and administrators can manage keys.</p>
       )}
-      {message && (
-        <p role="status">
-          <Badge tone="ok">{message}</Badge>
-        </p>
-      )}
+      <Success message={message} />
       {agent && (
         <div className="flex flex-wrap items-center gap-2">
           <strong>{display(agent)}</strong>

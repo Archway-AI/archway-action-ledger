@@ -1,7 +1,7 @@
 "use client";
 import { ListFilter } from "../../components/list-filter";
 import { TableName } from "../../components/table-name";
-import { matchActionPattern } from "../../../../../packages/core/src/policy";
+import { matchingPolicyRule } from "../../../../../packages/core/src/policy";
 import { Panel } from "../../components/panel";
 import { Eye, TriangleAlert, Search } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
@@ -37,6 +37,7 @@ import {
 import {
   actionObject,
   receiptProblem,
+  newestFirst,
   formatSentence,
   humanizeReceiptVerb,
   humanizeStatus,
@@ -57,19 +58,20 @@ import { withOrgParam } from "../../lib/org-selection";
 import {
   actorName,
   matches,
-  agentName,
+  agentOptions,
   mayManage,
   useGuard,
   requestLeave,
   agentLabel,
   useWorkspace,
+  usePageRead,
   Load,
   LoadingLine,
   RefreshNotice,
   Notice,
   Confirm,
   useResource,
-  useParam,
+  useRecordParam,
   date,
   words,
   label,
@@ -130,7 +132,7 @@ function waiting(iso: string) {
 export default function RequestsPage() {
   const { org, requests, user } = useWorkspace();
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
-  const [id, select] = useParam("action");
+  const [id, select, remember] = useRecordParam("action");
   const [toast, notify] = useState("");
   useEffect(() => {
     if (toast) {
@@ -139,6 +141,7 @@ export default function RequestsPage() {
     }
   }, [toast]);
   const [live, setLive] = useState(false);
+  const { notice, retry } = usePageRead(requests);
   const load = requests.refresh;
   useEffect(() => {
     const sync = () => {
@@ -224,8 +227,74 @@ export default function RequestsPage() {
   const unknown = actions.filter((a) => a.status === "outcome_unknown");
   const alerts = actions.filter((a) => a.policyViolation);
   const previewPending = requests.data?.pendingFull && !query && !agent && !expanded.pending;
-  const previewAlerts = requests.data?.alertsFull && !expanded.alerts;
-  const previewUnknown = requests.data?.unknownFull && !expanded.unknown;
+  function openRequest(a: CockpitAction) {
+    if (a.id !== id) requestLeave(() => select(a.id));
+  }
+  function attentionTable(kind: "alerts" | "unknown") {
+    const isAlert = kind === "alerts";
+    const rows = isAlert ? alerts : unknown;
+    const full = isAlert ? requests.data?.alertsFull : requests.data?.unknownFull;
+    const preview = full && !expanded[kind];
+    const title = isAlert ? "Alerts" : "Did this happen?";
+    return (
+      <>
+        {rows.length > 0 && (
+          <>
+            <h2>
+              {title}
+              {!full && " · " + rows.length}
+            </h2>
+            <DataTable
+              label={isAlert ? "Alerts" : "Unknown results"}
+              rows={preview ? rows.slice(0, 1) : rows}
+              rowId={(a) => a.id}
+              columns={[
+                {
+                  id: "what",
+                  label: "What",
+                  cell: label,
+                  detail: (a) =>
+                    isAlert
+                      ? humanizeStatus(actionStatus(a)) +
+                        " at " +
+                        date(a.createdAt) +
+                        ". " +
+                        humanizePolicyReason(a.policyReason)
+                      : "No result reported. " +
+                        (Number.isFinite(Date.parse(a.createdAt))
+                          ? "Started at " + date(a.createdAt) + ". "
+                          : "Start time not known. ") +
+                        [a.target, amount(a)].filter(Boolean).join(" · "),
+                },
+                {
+                  id: "from",
+                  label: "From",
+                  cell: (a) => <TableName>{agentLabel(a, actions)}</TableName>,
+                },
+              ]}
+              rowActions={(a) =>
+                isAlert ? (
+                  <RouteButton
+                    href={withOrgParam("/activity?action=" + encodeURIComponent(a.id), org.id)}
+                  >
+                    See in Activity
+                  </RouteButton>
+                ) : (
+                  <Button onClick={() => openRequest(a)}>Check result</Button>
+                )
+              }
+            />
+          </>
+        )}
+        {full && (isAlert || rows.length > 0) && (
+          <QueueCount
+            text={isAlert ? "100+ alerts" : "500+ to check"}
+            showMore={preview ? () => expand({ ...expanded, [kind]: true }) : undefined}
+          />
+        )}
+      </>
+    );
+  }
   const attentionOnly = !pending.length && (alerts.length > 0 || unknown.length > 0);
   const active = [...pending, ...unknown].find((a) => a.id === id);
   const conflict = conflicts.find((c) => c.action.id === id);
@@ -282,12 +351,14 @@ export default function RequestsPage() {
   if (action && !["pending_approval", "outcome_unknown"].includes(action.status) && exact)
     return (
       <>
+        {notice}
         {conflict && warning(conflict)}
         <Decided a={action} receipts={exact.receipts} />
       </>
     );
   return (
-    <div className={attentionOnly ? "stack attention-only" : "stack"}>
+    <div onClickCapture={remember} className={attentionOnly ? "stack attention-only" : "stack"}>
+      {notice}
       {toast && (
         <div className="fixed inset-x-4 bottom-5 z-50 flex justify-center">
           <Toast title={toast} />
@@ -296,6 +367,7 @@ export default function RequestsPage() {
       <PageActions>
         {(pending.length > 0 || (!requests.data && !requests.error)) && (
           <Button
+            onClickCapture={remember}
             variant={action ? "secondary" : "primary"}
             disabled={!next}
             onClick={() => {
@@ -403,13 +475,7 @@ export default function RequestsPage() {
             label: "From",
             value: agent,
             onValueChange: filter,
-            options: [
-              { value: "", label: "All agents" },
-              ...[...new Set(pending.map((a) => a.agentId))].map((value) => ({
-                value,
-                label: agentName(value, actions),
-              })),
-            ],
+            options: agentOptions(pending, actions),
           }}
         />
       )}
@@ -424,7 +490,7 @@ export default function RequestsPage() {
               : "We could not load requests. " + requests.error
           }
           primaryLabel="Try again"
-          onPrimary={load}
+          onPrimary={retry}
         />
       ) : pending.length && !visible.length ? (
         <EmptyState
@@ -456,9 +522,7 @@ export default function RequestsPage() {
           rowId={(a) => a.id}
           rowLabel={label}
           currentId={id}
-          onOpen={(a) => {
-            if (a.id !== id) requestLeave(() => select(a.id));
-          }}
+          onOpen={openRequest}
           state={
             !requests.data
               ? requests.error
@@ -522,91 +586,8 @@ export default function RequestsPage() {
       )}
       {(alerts.length > 0 || unknown.length > 0) && (
         <section className="stack" id="attention" tabIndex={-1}>
-          {alerts.length > 0 && (
-            <>
-              <h2>Alerts{!requests.data?.alertsFull && " · " + alerts.length}</h2>
-              <DataTable
-                label="Alerts"
-                rows={previewAlerts ? alerts.slice(0, 1) : alerts}
-                rowId={(a) => a.id}
-                columns={[
-                  {
-                    id: "what",
-                    label: "What",
-                    cell: label,
-                    detail: (a) =>
-                      humanizeStatus(actionStatus(a)) +
-                      " at " +
-                      date(a.createdAt) +
-                      ". " +
-                      humanizePolicyReason(a.policyReason),
-                  },
-                  {
-                    id: "from",
-                    label: "From",
-                    cell: (a) => <TableName>{agentLabel(a, actions)}</TableName>,
-                  },
-                ]}
-                rowActions={(a) => (
-                  <RouteButton
-                    href={withOrgParam("/activity?action=" + encodeURIComponent(a.id), org.id)}
-                  >
-                    See in Activity
-                  </RouteButton>
-                )}
-              />
-            </>
-          )}
-          {requests.data?.alertsFull && (
-            <QueueCount
-              text="100+ alerts"
-              showMore={previewAlerts ? () => expand({ ...expanded, alerts: true }) : undefined}
-            />
-          )}
-          {unknown.length > 0 && (
-            <>
-              <h2>Did this happen?{!requests.data?.unknownFull && " · " + unknown.length}</h2>
-              <DataTable
-                label="Unknown results"
-                rows={previewUnknown ? unknown.slice(0, 1) : unknown}
-                rowId={(a) => a.id}
-                columns={[
-                  {
-                    id: "what",
-                    label: "What",
-                    cell: label,
-                    detail: (a) =>
-                      "No result reported. Started at " +
-                      date(a.createdAt) +
-                      ". " +
-                      [a.target, amount(a)].filter(Boolean).join(" · "),
-                  },
-                  {
-                    id: "from",
-                    label: "From",
-                    cell: (a) => <TableName>{agentLabel(a, actions)}</TableName>,
-                  },
-                ]}
-                rowActions={(a) => (
-                  <Button
-                    onClick={() => {
-                      if (a.id !== id) requestLeave(() => select(a.id));
-                    }}
-                  >
-                    Check result
-                  </Button>
-                )}
-              />
-              {requests.data?.unknownFull && (
-                <QueueCount
-                  text="500+ to check"
-                  showMore={
-                    previewUnknown ? () => expand({ ...expanded, unknown: true }) : undefined
-                  }
-                />
-              )}
-            </>
-          )}
+          {attentionTable("alerts")}
+          {attentionTable("unknown")}
         </section>
       )}
       {(pending.length >= 500 || unknown.length >= 500 || alerts.length >= 100) && (
@@ -645,11 +626,7 @@ function Details({
   decider?: string | undefined;
 }) {
   const { controls, org } = useWorkspace();
-  const matchingRules = controls.data?.policy.rules
-    .map((rule) => ({ pattern: rule.action, score: matchActionPattern(rule.action, a.action) }))
-    .filter((rule) => rule.score > 0)
-    .toSorted((x, y) => y.score - x.score);
-  const pattern = matchingRules?.[0]?.pattern;
+  const pattern = controls.data && matchingPolicyRule(controls.data.policy, a.action)?.action;
   const rulePath = pattern ? "/rules?rule=" + encodeURIComponent(pattern) : "/rules";
   const card = projectDecisionCard(a),
     trace = safeTraceUrl(a);
@@ -856,7 +833,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
           <Card>
             <CardContent className="stack">
               <h2>What happened</h2>
-              {receipts.toReversed().map((r) => (
+              {newestFirst(receipts).map((r) => (
                 <Link
                   className="flex justify-between gap-2"
                   key={r.id}
@@ -929,7 +906,22 @@ function Review({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [refused, refuse] = useState(false);
-  const longNote = (declining ? note : note.trim()).length > 1000;
+  const noteLength = (declining ? note : note.trim()).length;
+  const longNote = noteLength > 1000;
+  const noteField = {
+    id: "review-note",
+    "aria-invalid": longNote,
+    value: note,
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setNote(event.target.value),
+  };
+  const noteHint = (
+    <small role={longNote ? "alert" : undefined}>
+      {longNote
+        ? noteLength.toLocaleString("en-US") + " characters. Use 1,000 or fewer."
+        : "Up to 1,000 characters."}
+    </small>
+  );
   const longRef = ref.trim().length > 256;
   const dirty = !!(note || ref || reason !== "missing_business_rule");
   const leaveDialog = useGuard(
@@ -1137,19 +1129,8 @@ function Review({
             </p>
             <label>
               What should it do next time? Optional
-              <Textarea
-                id="review-note"
-                aria-invalid={longNote}
-                rows={3}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              <small role={longNote ? "alert" : undefined}>
-                {longNote
-                  ? (declining ? note : note.trim()).length.toLocaleString("en-US") +
-                    " characters. Use 1,000 or fewer."
-                  : "Up to 1,000 characters."}
-              </small>
+              <Textarea rows={3} {...noteField} />
+              {noteHint}
             </label>
           </>
         )}
@@ -1171,25 +1152,17 @@ function Review({
             </label>
             <label>
               Note, optional
-              <Input
-                id="review-note"
-                aria-invalid={longNote}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              <small role={longNote ? "alert" : undefined}>
-                {longNote
-                  ? (declining ? note : note.trim()).length.toLocaleString("en-US") +
-                    " characters. Use 1,000 or fewer."
-                  : "Up to 1,000 characters."}
-              </small>
+              <Input {...noteField} />
+              {noteHint}
             </label>
           </>
         )}
         {viewer && <p>Only owners, administrators and approvers can decide or confirm results.</p>}
         {pauseConflict && warning}
         {paused && pending && !(pauseConflict && warning) && (
-          <Notice>Approval paused. {paused.reason}</Notice>
+          <Notice>
+            <strong>Approval paused.</strong> {paused.reason}
+          </Notice>
         )}
         {error && (
           <Notice
