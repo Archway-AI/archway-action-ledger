@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { Check, Receipt, KeyRound, ScrollText } from "lucide-react";
-import { ruleModes, actionStatus, humanizeStatus, humanizeReceiptVerb } from "../lib/format";
+import * as fmt from "../lib/format";
 import type { FrameSearchResult } from "@archwayai/ui/frame";
 import { cockpitApi, type ControlsResponse, type CockpitAction } from "../lib/api";
 import { agentName, matches, label, words } from "./workspace";
@@ -19,6 +19,7 @@ export async function records(
     detail: string,
     href: string,
     extra?: string,
+    violation = false,
   ) {
     if (matches(q, title, detail, id, extra))
       results.push({
@@ -26,22 +27,13 @@ export async function records(
         label: title,
         detail,
         group,
-        hint:
-          group === "Actions"
-            ? "Queue + latest 100"
-            : group === "Receipts"
-              ? "First 200"
-              : undefined,
-        icon: createElement(
-          group === "Actions"
-            ? Check
-            : group === "Receipts"
-              ? Receipt
-              : group === "Rules"
-                ? ScrollText
-                : KeyRound,
-          { size: 16 },
-        ),
+        hint: { Actions: "Queue + latest 100", Receipts: "First 200" }[group],
+        icon: violation
+          ? createElement("span", { className: "size-1.5 rounded-full bg-ds-warning-dot" })
+          : createElement(
+              { Actions: Check, Receipts: Receipt, Rules: ScrollText }[group] ?? KeyRound,
+              { size: 16 },
+            ),
         onSelect: () => open(href),
       });
   }
@@ -62,10 +54,13 @@ export async function records(
           ? "Waiting for approval"
           : a.status === "outcome_unknown"
             ? "No result reported"
-            : humanizeStatus(actionStatus(a)),
+            : fmt.reported(a)
+              ? [fmt.violationLabel, fmt.agentResult(a.outcome?.status)].filter(Boolean).join(" · ")
+              : fmt.humanizeStatus(fmt.actionStatus(a)),
       ].join(" · "),
       "/requests?action=" + encodeURIComponent(a.id),
       agentName(a.agentId, known),
+      fmt.reported(a),
     );
   for (const r of receipts.receipts) {
     const a = r.actionId && byId.get(r.actionId);
@@ -73,9 +68,16 @@ export async function records(
       "Receipts",
       String(r.seq),
       "Receipt " + r.seq,
-      [a ? label(a) : "", humanizeReceiptVerb(r.verb).label].filter(Boolean).join(" · "),
+      [
+        a ? label(a) : "",
+        fmt.reportedReceipt(r) ? fmt.violationLabel : fmt.humanizeReceiptVerb(r.verb).label,
+        fmt.reportedReceipt(r) && fmt.agentResult(r.body["outcomeStatus"]),
+      ]
+        .filter(Boolean)
+        .join(" · "),
       "/ledger?receipt=" + r.seq,
       [r.subjectRef, r.actionId, r.verb].join(" "),
+      fmt.reportedReceipt(r),
     );
   }
   for (const k of controls?.apiKeys ?? [])
@@ -91,7 +93,7 @@ export async function records(
       "Rules",
       String(i),
       words(r.action),
-      r.description || ruleModes[r.mode],
+      r.description || fmt.ruleModes[r.mode],
       "/rules?rule=" + encodeURIComponent(r.action),
       r.action + " " + r.mode,
     ),

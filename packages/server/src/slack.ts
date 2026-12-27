@@ -123,7 +123,8 @@ export function buildApprovalBlocks(action: ActionView) {
           : ` · ${(action.amountCents / 10 ** digits).toFixed(digits)} ${action.currency}`;
   }
 
-  const title = "Approval needed · " + actionName(action.action);
+  const title =
+    "Approval needed · " + actionName(action.action.replace(/\.partial$/, "") || action.action);
   const safeSummary = escapeSlackMrkdwn(action.summary ?? action.action);
   const safeTarget = escapeSlackMrkdwn(action.target);
   const safeAgent = escapeSlackMrkdwn(action.agentName ?? action.agentId);
@@ -137,7 +138,7 @@ export function buildApprovalBlocks(action: ActionView) {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `${safeSummary}${escapeSlackMrkdwn(amountLine)}\n${slackCode(action.action)} · ${safeTarget} · ${action.risk} risk\nAsked by ${safeAgent}\n<${action.approvalUrl}|View details →>`,
+        text: `${safeSummary}${escapeSlackMrkdwn(amountLine)}\n${slackCode(action.action)}\n${safeTarget} · ${actionName(action.risk)} risk\nAsked by ${safeAgent}\n<${action.approvalUrl}|View details →>`,
       },
     },
     {
@@ -185,7 +186,7 @@ export function buildFrozenBlocks(params: {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${verb}* · ${slackCode(params.action.action)} on ${slackCode(params.action.target)}${reasonLine}\nDecided by *${escapeSlackMrkdwn(params.approverLabel)}*\n<${params.action.approvalUrl}|Inspect receipt →>`,
+        text: `*${verb}* · ${slackCode(params.action.action)} · ${slackCode(params.action.target)}${reasonLine}\nDecided by *${escapeSlackMrkdwn(params.approverLabel)}*\n<${params.action.approvalUrl}|Inspect receipt →>`,
       },
     },
   ];

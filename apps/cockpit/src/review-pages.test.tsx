@@ -326,12 +326,20 @@ it("distinguishes a human decline from a rule block on Activity", () => {
   const html = show(Activity, "", empty, {
     actions: [
       { ...action, id: "a", status: "denied", outcome: null },
-      { ...action, id: "b", status: "denied", outcome: null, policyReason: "policy_rule_denied" },
+      {
+        ...action,
+        id: "b",
+        target: "Moss bowl",
+        status: "denied",
+        outcome: null,
+        policyReason: "policy_rule_denied",
+      },
     ],
     feedback: [],
   });
   expect(html).toContain("Declined");
   expect(html).toContain("Blocked");
+  expect(html).toContain("Blocked by policy rule · Moss bowl");
 });
 
 it.each([
@@ -531,4 +539,94 @@ it("shows connection guidance once under the receipt load heading", () => {
   expect(html).toContain("Could not load receipts");
   expect(html).toContain("Check your connection and try again.");
   expect(html).not.toContain("Could not load this information.");
+});
+
+it("labels today's completions and links back from an external action", () => {
+  const recent = { ...action, id: "recent", createdAt: new Date().toISOString() };
+  const html = show(
+    Activity,
+    "action=order",
+    empty,
+    { actions: [recent], feedback: [] },
+    { action, receipts: [] },
+  );
+  expect(html).toContain("Done today");
+  expect(html).toContain("Back to activity");
+});
+
+it("puts the permission before the current rule and shows reported changes after completion", () => {
+  const pending = { ...action, status: "pending_approval", outcome: null };
+  const html = show(
+    Requests,
+    "action=order",
+    { ...empty, actions: [pending] },
+    { action: pending, receipts: [] },
+  );
+  const permission = html.indexOf("Approval lets Service desk attempt this refund once");
+  expect(permission).toBeGreaterThan(0);
+  expect(permission).toBeLessThan(html.indexOf("A rule asks for a person."));
+  const done = show(Requests, "action=order", empty, { action, receipts: [receipt] });
+  expect(done).toMatch(/Changes<.*Refund received/);
+});
+
+it("keeps the completion receipt in the panel while detail loads", () => {
+  const html = show(
+    Activity,
+    "action=order",
+    empty,
+    { actions: [action], feedback: [] },
+    undefined,
+    [{ ...receipt, verb: "action.succeeded" }],
+  );
+  expect(html).toContain("View receipt 1");
+});
+
+it.each([
+  ["XYZ", "1005 XYZ in the smallest unit"],
+  ["BAD!", "1005 BAD! in the smallest unit"],
+  [null, "1005 in the smallest unit, currency not set"],
+])("keeps raw units in the approval panel for %s", (currency, expected) => {
+  const pending = {
+    ...action,
+    status: "pending_approval",
+    amountCents: 1005,
+    currency,
+    outcome: null,
+  };
+  const html = show(
+    Requests,
+    "action=order",
+    { ...empty, actions: [pending] },
+    { action: pending, receipts: [] },
+  );
+  expect(html).toContain(expected);
+  expect(html).not.toContain("10.05");
+});
+
+it("attributes a reported violation without implying the agent asked first", () => {
+  const report = {
+    ...action,
+    status: "recorded",
+    policyViolation: true,
+    attestation: "agent_reported",
+    policyReason: "kill_switch_active:org",
+  };
+  const html = show(Requests, "action=order", empty, {
+    action: report,
+    receipts: [
+      {
+        ...receipt,
+        verb: "action.recorded",
+        body: {
+          policyViolation: true,
+          policyReason: report.policyReason,
+          outcomeStatus: "succeeded",
+        },
+      },
+    ],
+  });
+  expect(html).toContain("Reported against a rule");
+  expect(html).toContain("Agent says it succeeded");
+  expect(html).toContain("Reported by");
+  expect(html).not.toMatch(/Asked by|Service desk asked|Blocked by/);
 });

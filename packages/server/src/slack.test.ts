@@ -95,6 +95,16 @@ describe("Slack Model D signature verification", () => {
     );
   });
 
+  it.each([
+    ["refund.partial", "Refund"],
+    ["capture.partial", "Capture"],
+    ["order.cancel", "Order cancel"],
+    ["shopify.payment.capture.partial", "Shopify payment capture"],
+  ])("names %s without losing its exact code", (key, title) => {
+    const blocks = buildApprovalBlocks({ ...action, action: key });
+    expect(blocks[0]?.text?.text).toBe("Approval needed · " + title);
+    expect(blocks[1]?.text?.text).toContain("\n`" + key + "`\n");
+  });
   it("keeps raw identifiers in code alongside the readable approval title", () => {
     const refund = {
       ...action,
@@ -106,16 +116,16 @@ describe("Slack Model D signature verification", () => {
     expect(buildApprovalBlocks(refund)[0]?.text?.text).toBe("Approval needed · Refund");
     for (const key of ["refund.partial", "refund_partial"]) {
       const request = { ...refund, action: key, summary: "Refund items" };
-      expect(buildApprovalBlocks(request)[1]?.text?.text).toContain("`" + key + "`");
+      expect(buildApprovalBlocks(request)[1]?.text?.text).toContain("\n`" + key + "`\nOrder 481 ·");
       expect(
         buildFrozenBlocks({ action: request, verdict: "approve", approverLabel: "Sam" })[0]?.text
           .text,
-      ).toContain("`" + key + "` on `Order 481`");
+      ).toContain("`" + key + "` · `Order 481`");
     }
     expect(JSON.stringify(buildApprovalBlocks(refund))).toContain("$52.00");
     expect(
       buildFrozenBlocks({ action: refund, verdict: "approve", approverLabel: "Sam" })[0]?.text.text,
-    ).toContain("`refund` on `Order 481`");
+    ).toContain("`refund` · `Order 481`");
   });
   it.each(["XYZ", "BAD!"])("keeps the raw amount for unknown currency %s", (currency) => {
     const blocks = buildApprovalBlocks({ ...action, amountCents: 1005, currency });

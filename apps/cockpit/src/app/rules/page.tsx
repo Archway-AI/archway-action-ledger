@@ -167,7 +167,7 @@ export default function RulesPage() {
       <Disclosure summary="For developers" openOnError>
         <div className="stack mt-4">
           <p className="text-[0.8125rem] text-ds-muted">
-            Exact matches take priority over the longest matching prefix, then the catch-all rule.
+            Exact matches come first, then the longest matching prefix, then the catch-all rule.
           </p>
           <p className="text-[0.8125rem] text-ds-muted">
             Unmatched requests, critical risk and requests that ask for a person always wait for

@@ -10,16 +10,12 @@ import { PageActions } from "@archwayai/ui/frame";
 import { Button, Facts, DataTable, FilterChips, Badge, Disclosure } from "@archwayai/ui/ui";
 import { RouteButton } from "../../components/route-button";
 import { failure, cockpitApi, type CockpitReceipt } from "../../lib/api";
-import {
-  newestFirst,
-  receiptProblem,
-  humanizeReceiptVerb,
-  humanizeReceiptDetails,
-} from "../../lib/format";
+import * as fmt from "../../lib/format";
 import {
   date,
   actorName,
   label,
+  violationBadge,
   matches,
   useWorkspace,
   usePageRead,
@@ -40,7 +36,13 @@ const actorLabel = (value: string) =>
       : value === "system"
         ? "System"
         : value;
-const verb = (r: CockpitReceipt) => humanizeReceiptVerb(r.verb);
+const receiptSearchText = (r: CockpitReceipt) =>
+  fmt.humanizeReceiptVerb(r.verb).label + (fmt.reportedReceipt(r) ? " " + fmt.violationLabel : "");
+function receiptBadge(r: CockpitReceipt) {
+  if (fmt.reportedReceipt(r)) return violationBadge(r.body["outcomeStatus"]);
+  const { tone, label: text } = fmt.humanizeReceiptVerb(r.verb);
+  return <Badge tone={tone === "neutral" ? "idle" : tone}>{text}</Badge>;
+}
 export default function LedgerPage() {
   const {
     org: { id: orgId },
@@ -61,7 +63,7 @@ export default function LedgerPage() {
   const recent = useResource(
     useCallback(() => cockpitApi.listActions(orgId, { limit: 100 }), [orgId]),
   );
-  const list = newestFirst(
+  const list = fmt.newestFirst(
     new Map([...(ledger.data?.receipts ?? []), ...more].map((r) => [r.seq, r])).values(),
   );
   const found = list.find((r) => String(r.seq) === id);
@@ -89,12 +91,14 @@ export default function LedgerPage() {
   const about = (r: CockpitReceipt) =>
     r.actionId
       ? names.get(r.actionId) || r.actionId
-      : humanizeReceiptDetails(r.verb, r.body).join(" · ") || r.body["name"]?.toString() || r.verb;
+      : fmt.humanizeReceiptDetails(r.verb, r.body).join(" · ") ||
+        r.body["name"]?.toString() ||
+        r.verb;
   const rows = list.filter(
     (r) =>
       (!actor || actor === r.actorType) &&
       (!filter || filter === r.verb) &&
-      matches(q, r.seq, about(r), by(r), verb(r).label, r.subjectRef, r.actionId),
+      matches(q, r.seq, about(r), by(r), receiptSearchText(r), r.subjectRef, r.actionId),
   );
   const [busy, setBusy] = useState(false);
   async function showMore() {
@@ -110,7 +114,7 @@ export default function LedgerPage() {
     }
   }
   const failures = new Set(verification?.errors?.map((issue) => issue.seq));
-  const problems = verification?.errors?.map(receiptProblem) ?? [];
+  const problems = verification?.errors?.map(fmt.receiptProblem) ?? [];
   const failed = verification && !verification.ok;
   const chainFailure = failures.size
     ? "Chain check failed at receipt " + [...failures].join(", ")
@@ -192,7 +196,7 @@ export default function LedgerPage() {
             { value: "", label: "All" },
             ...["action.proposed", "action.succeeded", "action.denied"].map((value) => ({
               value,
-              label: humanizeReceiptVerb(value).label,
+              label: fmt.humanizeReceiptVerb(value).label,
             })),
           ]}
         />
@@ -231,7 +235,7 @@ export default function LedgerPage() {
             }
           >
             {!single.error || single.issue === "missing" ? (
-              <strong>Receipt {id} was not found.</strong>
+              <strong>Receipt {id} was not found</strong>
             ) : (
               <>
                 <strong>
@@ -317,11 +321,7 @@ export default function LedgerPage() {
             {
               id: "what",
               label: "What happened",
-              cell: (r) => (
-                <Badge tone={verb(r).tone === "neutral" ? "idle" : verb(r).tone}>
-                  {verb(r).label}
-                </Badge>
-              ),
+              cell: receiptBadge,
               phone: "state",
             },
             { id: "about", label: "About", width: "30%", cell: about, phone: "primary" },
@@ -383,9 +383,7 @@ export default function LedgerPage() {
           }
         >
           <div className="stack">
-            <Badge tone={verb(record).tone === "neutral" ? "idle" : verb(record).tone}>
-              {verb(record).label}
-            </Badge>
+            {receiptBadge(record)}
             <Load resource={ledger} />
             <strong>{about(record)}</strong>
             <Facts
@@ -407,15 +405,11 @@ export default function LedgerPage() {
                   : []),
                 {
                   label: "Result",
-                  value: keyPrefix.startsWith("al_dev_") ? (
-                    "Development key created"
-                  ) : keyPrefix.startsWith("al_live_") ? (
-                    "Live key created"
-                  ) : (
-                    <Badge tone={verb(record).tone === "neutral" ? "idle" : verb(record).tone}>
-                      {verb(record).label}
-                    </Badge>
-                  ),
+                  value: keyPrefix.startsWith("al_dev_")
+                    ? "Development key created"
+                    : keyPrefix.startsWith("al_live_")
+                      ? "Live key created"
+                      : receiptBadge(record),
                 },
                 { label: "When", value: date(record.createdAt) },
                 {
@@ -445,7 +439,7 @@ export default function LedgerPage() {
               </div>
             )}
             {verification && !checked && <small>This receipt came after the last check.</small>}
-            {humanizeReceiptDetails(record.verb, record.body).join(" · ")}
+            {fmt.humanizeReceiptDetails(record.verb, record.body).join(" · ")}
             <Disclosure summary="For developers">
               <div className="rounded-md bg-ds-selected p-3 font-mono text-xs min-w-0">
                 {Object.entries({

@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Input, Label } from "@archwayai/ui/ui";
 import { useWriteLock } from "../../lib/use-write-lock";
-import { failure, cockpitApi } from "../../lib/api";
+import { ApiError, failure, cockpitApi } from "../../lib/api";
 import { isSafeOAuthRedirectUrl } from "../../lib/auth-helpers";
 
 export interface SignInFormProps {
@@ -18,16 +18,19 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [googlePending, setGooglePending] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!lock.acquire()) return;
+    setInvalid(false);
     setError(null);
     try {
       await cockpitApi.signIn(email, password);
       router.push("/requests");
     } catch (err) {
+      setInvalid(err instanceof ApiError && err.status === 401);
       setError(failure(err, "sign in"));
     } finally {
       lock.release();
@@ -37,6 +40,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
   async function onGoogleSignIn() {
     if (!lock.acquire()) return;
     setError(null);
+    setInvalid(false);
     setGooglePending(true);
     try {
       const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -93,7 +97,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
             <Label htmlFor="password">Password</Label>
             <Input
               autoComplete="current-password"
-              aria-invalid={!!error && error !== initialError}
+              aria-invalid={invalid}
               id="password"
               type="password"
               required

@@ -27,19 +27,12 @@ import {
   type CockpitFeedbackSignal,
   type CockpitAction,
 } from "../../lib/api";
-import {
-  formatSentence,
-  humanizeStatus,
-  humanizeReasonCode,
-  statusBadgeTone,
-  actionStatus,
-  summarizeFeedback,
-  humanizeFeedbackSignal,
-} from "../../lib/format";
-import { extractSafeEvidence, humanizePolicyReason, safeTraceUrl } from "../../lib/impact-preview";
+import * as fmt from "../../lib/format";
+import { extractSafeEvidence, safeTraceUrl } from "../../lib/impact-preview";
 import {
   date,
   label,
+  violationBadge,
   matches,
   agentOptions,
   agentLabel,
@@ -74,13 +67,19 @@ const filters = {
 };
 const signals: CockpitFeedbackSignal[] = ["reinforce", "direct", "correct"];
 function state(a: CockpitAction) {
-  return a.status === "recorded" && a.outcome?.status ? a.outcome.status : actionStatus(a);
+  return a.status === "recorded" && a.outcome?.status ? a.outcome.status : fmt.actionStatus(a);
 }
-function activityState(a: CockpitAction) {
+function activityState(a: CockpitAction, badge = false) {
   const status = state(a);
-  if (status === "executing") return "Working";
-  if (status === "succeeded") return "Done";
-  return humanizeStatus(status);
+  if (fmt.reported(a)) return violationBadge(a.outcome?.status);
+  const text =
+    status === "executing"
+      ? "Working"
+      : status === "succeeded"
+        ? "Done"
+        : fmt.humanizeStatus(status);
+  if (!badge) return text;
+  return <Badge tone={status === "denied" ? "bad" : fmt.statusBadgeTone(status)}>{text}</Badge>;
 }
 function activityTime(iso: string) {
   const created = new Date(iso);
@@ -90,14 +89,11 @@ function activityTime(iso: string) {
     : date(iso);
 }
 
-const groupOf = (a: CockpitAction) =>
-  a.status === "executing"
-    ? "Working now"
-    : a.status === "failed"
-      ? "Failed"
-      : a.status === "succeeded"
-        ? "Completed"
-        : "Other outcomes";
+const groupOf = (a: CockpitAction) => {
+  if (a.status === "executing") return "Working now";
+  if (a.status === "failed") return "Failed";
+  return a.status === "succeeded" ? "Completed" : "Other outcomes";
+};
 export default function ActivityPage() {
   const { org } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
@@ -161,7 +157,8 @@ export default function ActivityPage() {
       matches(q, label(a), a.target, a.action, a.agentName, a.agentId, state(a)),
   );
   const feedback = (a: CockpitAction) =>
-    summarizeFeedback(feed.data?.feedback.filter((f) => f.actionId === a.id) ?? [])
+    fmt
+      .summarizeFeedback(feed.data?.feedback.filter((f) => f.actionId === a.id) ?? [])
       .map((f) => f.label + (f.count > 1 ? " × " + f.count : ""))
       .join(", ");
   const selectedFilter = feed.error && feed.data ? feed.data.filter : filter;
@@ -181,6 +178,11 @@ export default function ActivityPage() {
   return (
     <div className="stack" onClickCapture={remember}>
       {notice}
+      {action && !pinned && feed.data && (
+        <Button className="justify-self-start" onClick={() => requestLeave(() => select(""))}>
+          Back to activity
+        </Button>
+      )}
       <ListFilter
         label="Search activity"
         query={q}
@@ -345,7 +347,16 @@ export default function ActivityPage() {
               if (!items.length) return null;
               const preview = group === "Completed" && !expanded && items.length > 3;
               const heading =
-                feed.data?.filter === "violations" && group === "Other outcomes" ? "Alerts" : group;
+                group === "Completed" &&
+                items.every(
+                  (a) =>
+                    new Date(completed.get(a.id)?.createdAt ?? a.createdAt).toDateString() ===
+                    new Date().toDateString(),
+                )
+                  ? "Done today"
+                  : feed.data?.filter === "violations" && group === "Other outcomes"
+                    ? "Alerts"
+                    : group;
               return (
                 <tbody key={group}>
                   <tr className="activity-heading">
@@ -376,7 +387,6 @@ export default function ActivityPage() {
                         <td data-phone="secondary">
                           <TableName>{agentLabel(a, actions)}</TableName>
                           {store && <span className="compact"> · {store}</span>}
-                          {a.policyViolation && <Badge tone="bad">Alert</Badge>}
                         </td>
                         <td data-phone="primary">
                           <button
@@ -387,15 +397,17 @@ export default function ActivityPage() {
                             {label(a)}
                           </button>
                           <div className="aui-table__detail">
-                            {a.policyViolation
-                              ? humanizePolicyReason(a.policyReason)
-                              : a.outcome?.summary || a.target}
+                            {fmt.actionStatus(a) === "denied"
+                              ? [fmt.alertDescription(a), a.target, a.outcome?.summary]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : a.policyViolation
+                                ? fmt.alertDescription(a)
+                                : a.outcome?.summary || a.target}
                           </div>
                         </td>
                         <td data-compact-hidden="">{store || "-"}</td>
-                        <td data-phone="state">
-                          <Badge tone={statusBadgeTone(state(a))}>{activityState(a)}</Badge>
-                        </td>
+                        <td data-phone="state">{activityState(a, true)}</td>
                         <td data-phone="value">
                           <time title={date(a.createdAt)} dateTime={a.createdAt}>
                             {activityTime(a.createdAt)}
@@ -405,11 +417,11 @@ export default function ActivityPage() {
                           {latest && (
                             <span className="activity-feedback text-ds-dim">
                               <span>
-                                {humanizeFeedbackSignal(latest.signal)}
+                                {fmt.humanizeFeedbackSignal(latest.signal)}
                                 {latest.reasonCode && " · "}
                               </span>
                               {latest.reasonCode && (
-                                <span>{humanizeReasonCode(latest.reasonCode)}</span>
+                                <span>{fmt.humanizeReasonCode(latest.reasonCode)}</span>
                               )}
                             </span>
                           )}
@@ -453,13 +465,13 @@ export default function ActivityPage() {
         </div>
       )}
       {!feed.error || feed.data ? (
-        <small>Up to 100 matching actions and 200 recent feedback entries.</small>
+        <small>The last 100 actions that match · Up to 200 recent feedback entries.</small>
       ) : null}
       {action && (
         <Coach
           key={action.id}
           action={action}
-          receipt={receipt?.seq}
+          receipt={receipt?.seq ?? completed.get(action.id)?.seq}
           feedback={feedback(action)}
           close={() => select("")}
           saved={(s) => {
@@ -508,7 +520,7 @@ function Coach({
         ...(reason ? { reasonCode: reason } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
       });
-      saved("Saved · " + humanizeFeedbackSignal(res.feedback.signal));
+      saved("Saved · " + fmt.humanizeFeedbackSignal(res.feedback.signal));
     } catch (e) {
       setError(failure(e, "save feedback"));
     } finally {
@@ -542,7 +554,9 @@ function Coach({
             {a.agentName || a.agentId} · {date(a.createdAt)}
           </p>
           <p>
-            {a.target} · {activityState(a)}
+            {a.target}
+            {!fmt.reported(a) && " · "}
+            {activityState(a)}
           </p>
           <p>
             How ·{" "}
@@ -551,7 +565,7 @@ function Coach({
         </div>
         {a.rationale}
         {a.outcome?.summary}
-        {a.policyReason && <p>{humanizePolicyReason(a.policyReason)}</p>}
+        {a.policyReason && <p>{fmt.alertDescription(a)}</p>}
         {evidence && <EvidenceThumb {...evidence} className="h-16 w-24" />}
         {trace && (
           <a href={trace} target="_blank" rel="noreferrer">
@@ -565,7 +579,7 @@ function Coach({
           onValueChange={setSignal}
           options={signals.map((value) => ({
             value,
-            label: value === "reinforce" ? "Good call" : humanizeFeedbackSignal(value),
+            label: value === "reinforce" ? "Good call" : fmt.humanizeFeedbackSignal(value),
           }))}
         />
         <h2>Reason, optional</h2>
@@ -575,7 +589,7 @@ function Coach({
           onValueChange={(v) => setReason(v === reason || !v ? undefined : v)}
           options={[
             { value: "" as const, label: "None" },
-            ...REASON_CHIPS.map((value) => ({ value, label: humanizeReasonCode(value) })),
+            ...REASON_CHIPS.map((value) => ({ value, label: fmt.humanizeReasonCode(value) })),
           ]}
         />
         <label>
@@ -603,7 +617,7 @@ function Coach({
         )}
         {error && (
           <p role="alert" className="text-[0.8125rem]">
-            {formatSentence(error)}
+            {fmt.formatSentence(error)}
           </p>
         )}
         <Disclosure summary="For developers">

@@ -601,3 +601,54 @@ describe("apps/cockpit invariants", () => {
     }
   });
 });
+
+describe("Policy alerts", () => {
+  it("distinguishes a denied proposal from an agent report against a deny rule", async () => {
+    const { alertDescription } = await import("./lib/format");
+    const blocked = makeAction({ status: "denied", policyReason: "policy_rule_denied" });
+    expect(alertDescription(blocked)).toBe("Blocked by policy rule");
+    expect(
+      alertDescription({
+        ...blocked,
+        status: "recorded",
+        attestation: "agent_reported",
+        policyViolation: true,
+      }),
+    ).toBe(
+      "The agent reported this action although a rule denied it. Action Ledger did not stop it.",
+    );
+  });
+  it.each([
+    ["kill_switch_active:org", "an organization stop was active"],
+    ["kill_switch_active:agent", "an agent stop was active"],
+    ["kill_switch_active:action", "a stop was active for this action"],
+    ["policy_rule_denied", "a rule denied it"],
+    ["policy_requires_approval", "a rule required a person's approval"],
+    ["exceeds_max_amount_cap", "the amount exceeded the per-action limit"],
+    ["exceeds_daily_spend_cap", "the amount exceeded the daily spending limit"],
+    ["critical_risk_floor", "critical risk required approval"],
+    ["caller_required_approval", "the caller requested approval"],
+    ["invalid_daily_spend_total", "the daily spend check failed"],
+    [
+      "amount_required_for_capped_rule",
+      "the amount needed to check the spending limit was missing",
+    ],
+    ["money_requires_explicit_caps", "required spending limits were missing"],
+    ["invalid_amount_cents", "the amount was invalid"],
+    ["invalid_policy_mode", "the rule was invalid"],
+  ])("explains a report with %s in actions and receipts", async (policyReason, reason) => {
+    const { alertDescription, humanizeReceiptDetails } = await import("./lib/format");
+    const expected =
+      "The agent reported this action although " + reason + ". Action Ledger did not stop it.";
+    const a = makeAction({
+      policyReason,
+      status: "recorded",
+      policyViolation: true,
+      attestation: "agent_reported",
+    });
+    expect(alertDescription(a)).toBe(expected);
+    expect(
+      humanizeReceiptDetails("action.recorded", { policyViolation: true, policyReason }),
+    ).toContain(expected);
+  });
+});

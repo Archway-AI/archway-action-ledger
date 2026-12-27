@@ -164,7 +164,7 @@ async function open(t, scenario) {
           errors: [{ index: 0, seq: 2, reason: "hash_mismatch" }],
         },
       });
-    if (scenario === "activity" && key === "feedback") {
+    if (["activity", "violation"].includes(scenario) && key === "feedback") {
       if (route.request().method() === "POST") {
         savedFeedback = { actionId: "done0", ...route.request().postDataJSON() };
         return send({ feedback: savedFeedback }, 201);
@@ -173,6 +173,21 @@ async function open(t, scenario) {
         feedback: savedFeedback ? [savedFeedback, { actionId: "done0", signal: "reinforce" }] : [],
       });
     }
+    if (key === "actions" && scenario === "violation" && !url.searchParams.has("status"))
+      return send({
+        actions: [
+          {
+            ...action,
+            id: "report",
+            summary: "Reported refund",
+            status: "recorded",
+            attestation: "agent_reported",
+            policyViolation: true,
+            policyReason: "policy_rule_denied",
+            outcome: { status: "succeeded" },
+          },
+        ],
+      });
     if (key === "actions") {
       if (
         scenario === "activity" &&
@@ -1215,3 +1230,65 @@ test("many stops keep the newest and organization reasons above a link to all st
   await table.waitFor();
   assert.equal(await table.getByRole("button", { name: "Resume" }).count(), 12);
 });
+
+test("a connection error leaves the password valid", async (t) => {
+  const { page, button } = await open(t, { endpoint: "email", status: "offline", hits: 0 });
+  await page.goto(base + "/sign-in");
+  await page.locator("#email").fill("sam@example.org");
+  await page.locator("#password").fill("example");
+  await button("Sign in").click();
+  await page.getByText(/Check your connection/).waitFor();
+  assert.notEqual(await page.locator("#password").getAttribute("aria-invalid"), "true");
+});
+for (const [endpoint, path, message] of [
+  ["actions", "requests", "We could not load requests. Try again to review them."],
+  ["controls", "stops", "Stop switches are unavailable. Try again to see current stops."],
+])
+  test("offline guidance for " + path, async (t) => {
+    const { page } = await open(t, { endpoint, status: "offline", hits: 0 });
+    await page.goto(base + "/" + path);
+    await page.getByText(message, { exact: true }).waitFor();
+  });
+
+test("a signed-in person without memberships sees navigation without tenant reads", async (t) => {
+  const { page } = await open(t);
+  const reads = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/v1/orgs/")) reads.push(request.url());
+  });
+  await page.route("**/me", (route) =>
+    route.fulfill({
+      json: { user: { userId: "self", name: "Sam" }, orgs: [] },
+      headers: { "Access-Control-Allow-Origin": base, "Access-Control-Allow-Credentials": "true" },
+    }),
+  );
+  await page.goto(base + "/requests");
+  await page.getByText("You do not have access to Action Ledger").waitFor();
+  assert.ok(await page.getByRole("link", { name: "Activity" }).isVisible());
+  assert.deepEqual(reads, []);
+});
+
+for (const width of [1440, 390])
+  test("reported violations stay amber in lists and review at " + width, async (t) => {
+    const { page, button } = await open(t, "violation");
+    await page.setViewportSize({ width, height: 900 });
+    async function warning(scope) {
+      const badge = scope.getByText("Reported against a rule", { exact: true }).last();
+      await badge.waitFor();
+      assert.equal(await badge.getAttribute("data-tone"), "warn");
+      assert.equal(
+        await badge.evaluate((el) => getComputedStyle(el, "::before").backgroundColor),
+        "rgb(217, 119, 6)",
+      );
+      await scope.getByText("Agent says it succeeded", { exact: true }).last().waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+    await warning(page);
+    await page.goto(base + "/activity");
+    await warning(page);
+    await page.getByText("Alerts", { exact: true }).filter({ visible: true }).first().click();
+    await page.getByRole("heading", { name: /Alerts.*1/ }).waitFor();
+    await warning(page);
+    await button("Open Reported refund").click();
+    await warning(page.locator(".feedback-form"));
+  });

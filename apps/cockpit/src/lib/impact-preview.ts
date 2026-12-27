@@ -60,7 +60,28 @@ export function isSafeCardText(raw: unknown, maxLen: number): raw is string {
   return true;
 }
 
-export function humanizePolicyReason(reason: string): string {
+const reportReasons = new Map([
+  ["kill_switch_active:org", "an organization stop was active"],
+  ["kill_switch_active:agent", "an agent stop was active"],
+  ["kill_switch_active:action", "a stop was active for this action"],
+  ["policy_rule_denied", "a rule denied it"],
+  ["policy_requires_approval", "a rule required a person's approval"],
+  ["exceeds_max_amount_cap", "the amount exceeded the per-action limit"],
+  ["exceeds_daily_spend_cap", "the amount exceeded the daily spending limit"],
+  ["critical_risk_floor", "critical risk required approval"],
+  ["caller_required_approval", "the caller requested approval"],
+  ["invalid_daily_spend_total", "the daily spend check failed"],
+  ["amount_required_for_capped_rule", "the amount needed to check the spending limit was missing"],
+  ["money_requires_explicit_caps", "required spending limits were missing"],
+  ["invalid_amount_cents", "the amount was invalid"],
+  ["invalid_policy_mode", "the rule was invalid"],
+]);
+export function humanizePolicyReason(reason: string, violation = false): string {
+  if (violation) {
+    const why = reportReasons.get(reason) ?? "the action was against policy";
+    return `The agent reported this action although ${why}. Action Ledger did not stop it.`;
+  }
+
   if (Object.hasOwn(POLICY_REASON_LABELS, reason)) {
     return POLICY_REASON_LABELS[reason]!;
   }
@@ -71,20 +92,27 @@ export function humanizePolicyReason(reason: string): string {
   return isSafeCardText(fallback, 80) ? fallback : "Human approval required";
 }
 
+const currencies = new Set(Intl.supportedValuesOf("currency"));
+export function amount({ amountCents, currency }: CockpitAction) {
+  if (amountCents == null) return null;
+  if (!currency) return amountCents + " in the smallest unit, currency not set";
+  return (
+    formatMoney(amountCents, currency) ??
+    amountCents + " " + currency.replace(/[\r\n]/g, " ").slice(0, 32) + " in the smallest unit"
+  );
+}
 export function formatMoney(amountMinorUnits: number, currency: string): string | null {
   if (!Number.isFinite(amountMinorUnits) || !CURRENCY_CODE_RE.test(currency)) {
     return null;
   }
   try {
     const probe = new Intl.NumberFormat("en-US", { style: "currency", currency });
-    const fractionDigits = probe.resolvedOptions().maximumFractionDigits ?? 2;
-    const divisor = 10 ** fractionDigits;
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      minimumFractionDigits: fractionDigits,
-      maximumFractionDigits: fractionDigits,
-    }).format(amountMinorUnits / divisor);
+    const digits = currencies.has(currency)
+      ? probe.resolvedOptions().maximumFractionDigits
+      : undefined;
+    return digits === undefined
+      ? `${amountMinorUnits} ${currency} in the smallest unit`
+      : probe.format(amountMinorUnits / 10 ** digits);
   } catch {
     return `${amountMinorUnits} minor units (${currency})`;
   }
@@ -150,42 +178,24 @@ function parseWedgeImpactPreview(raw: unknown): ImpactPreviewProps | null {
   };
 }
 
+export function actionReason(a: CockpitAction) {
+  return humanizePolicyReason(a.policyReason, a.status === "recorded" && a.policyViolation);
+}
 export function deriveImpactPreview(action: CockpitAction): ImpactPreviewProps {
   const explicit = parseWedgeImpactPreview(action.input?.["impactPreview"]);
   if (explicit) return explicit;
 
   const metrics: ImpactPreviewMetric[] = [];
-  const moneyText =
-    action.amountCents !== null && action.currency
-      ? formatMoney(action.amountCents, action.currency)
-      : null;
-  if (moneyText) {
-    metrics.push({
-      label: "Amount",
-      value: moneyText,
-      tone: riskTone(action.risk),
-    });
-  }
-  const safeAction = isSafeCardText(action.action, 64) ? action.action.trim() : "Action";
-  const riskLabel = action.risk.charAt(0).toUpperCase() + action.risk.slice(1);
+  const moneyText = amount(action);
+  const tone = riskTone(action.risk);
+  if (moneyText) metrics.push({ label: "Amount", value: moneyText, tone });
+  const name = isSafeCardText(action.action, 64) ? action.action.trim() : "Action";
+  const risk = action.risk.charAt(0).toUpperCase() + action.risk.slice(1);
   metrics.push(
-    {
-      label: "Action",
-      value: safeAction,
-      tone: "neutral",
-    },
-    {
-      label: "Risk",
-      value: riskLabel,
-      tone: riskTone(action.risk),
-    },
-    {
-      label: "Reason",
-      value: humanizePolicyReason(action.policyReason),
-      tone: "neutral",
-    },
+    { label: "Action", value: name, tone: "neutral" },
+    { label: "Risk", value: risk, tone },
+    { label: "Reason", value: actionReason(action), tone: "neutral" },
   );
-
   const scopeLabel = isSafeCardText(action.target, 72) ? action.target.trim() : "Action summary";
 
   const safeRationale = isSafeCardText(action.rationale, 180) ? action.rationale.trim() : undefined;
@@ -257,10 +267,7 @@ export function projectDecisionCard(action: CockpitAction): DecisionCardProjecti
     : isSafeCardText(action.agentId, 64)
       ? action.agentId.trim()
       : "Agent";
-  const moneyText =
-    action.amountCents !== null && action.currency
-      ? formatMoney(action.amountCents, action.currency)
-      : null;
+  const moneyText = amount(action);
   const amountSuffix = moneyText ? ` · ${moneyText}` : "";
   const safeTarget = isSafeCardText(action.target, 72) ? action.target.trim() : null;
   const headline = isSafeCardText(action.summary, 280)
@@ -272,7 +279,7 @@ export function projectDecisionCard(action: CockpitAction): DecisionCardProjecti
   return {
     eyebrow: `${safeAction} · ${safeAgent}${amountSuffix}`,
     headline,
-    trustLine: `${humanizePolicyReason(action.policyReason)} · Verified payload`,
+    trustLine: `${actionReason(action)} · Verified payload`,
     impact: deriveImpactPreview(action),
   };
 }

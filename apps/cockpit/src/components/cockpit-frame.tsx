@@ -208,8 +208,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
       key={JSON.stringify([user?.userId, org?.id])}
       theme={{ value: theme, onChange: changeTheme }}
       signedOut={signedOut || !!sessionError}
-      sessionErrorFlag={!!sessionError}
-      {...{ org, orgs, pathname, user, userLabel, modeSwitch, onSelectOrg, onSignOut }}
+      {...{ org, orgs, pathname, user, userLabel, onSelectOrg, onSignOut }}
     >
       {signOutError && (
         <Notice>
@@ -258,9 +257,7 @@ function OrganizationFrame({
   user,
   userLabel,
   signedOut,
-  sessionErrorFlag,
   theme,
-  modeSwitch,
   onSelectOrg,
   onSignOut,
   children,
@@ -271,9 +268,7 @@ function OrganizationFrame({
   user: MeResponse["user"] | undefined;
   userLabel: string | null;
   signedOut: boolean;
-  sessionErrorFlag: boolean;
   theme: { value: Theme; onChange: (next: Theme) => void };
-  modeSwitch: FrameAction;
   onSelectOrg: (id: string) => void;
   onSignOut: () => void;
   children: ReactNode;
@@ -370,10 +365,10 @@ function OrganizationFrame({
         currentId: page.id,
         ...(org && (page === GENERAL || page === EXPORT)
           ? { back: { label: "Action Ledger", href: withOrgParam("/requests", org.id) } }
-          : org
+          : userLabel
             ? { settings: { ...link(GENERAL), label: "Action Ledger settings" } }
             : {}),
-        groups: !org
+        groups: !userLabel
           ? []
           : page === GENERAL || page === EXPORT
             ? [{ items: [GENERAL, EXPORT].map(link) }]
@@ -386,7 +381,9 @@ function OrganizationFrame({
                           ...APPROVALS,
                           count,
                           countLoading:
-                            count === undefined && (!requests.error || requests.issue === "slow"),
+                            !!org &&
+                            count === undefined &&
+                            (!requests.error || requests.issue === "slow"),
                         },
                     ACTIVITY,
                     RECEIPTS,
@@ -414,9 +411,6 @@ function OrganizationFrame({
             },
           }
         : {})}
-      {...(signedOut && !userLabel && !org && !sessionErrorFlag
-        ? { actions: { secondary: [modeSwitch, { label: "Sign in", href: "/sign-in" }] } }
-        : {})}
       LinkComponent={Link}
     >
       <div className="min-w-0 space-y-6">
@@ -424,7 +418,14 @@ function OrganizationFrame({
           <>
             {!controls.data && controls.error && controlPage ? (
               <LoadFailure
-                resource={controls}
+                resource={
+                  page === STOPS && controls.issue === "offline"
+                    ? {
+                        ...controls,
+                        error: "Stop switches are unavailable. Try again to see current stops.",
+                      }
+                    : controls
+                }
                 title={"Could not load " + (page === STOPS ? "controls" : page.label)}
               />
             ) : (

@@ -1,4 +1,5 @@
 "use client";
+import { agentResult, violationLabel } from "../lib/format";
 import { TriangleAlert } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -27,6 +28,7 @@ import { usePhoneLayout } from "./panel";
 import { useWriteLock } from "../lib/use-write-lock";
 import {
   ApiError,
+  ConnectionError,
   failure,
   cockpitApi,
   type CockpitReceipt,
@@ -65,7 +67,7 @@ export function attention(data?: Queue) {
 export function useResource<T>(load: () => Promise<T> | undefined, retain = false) {
   const [data, setData] = useState<T>();
   const [issue, setIssue] = useState<{
-    kind: "slow" | "missing" | "forbidden" | "failed";
+    kind: "offline" | "slow" | "missing" | "forbidden" | "failed";
     message: string;
   }>();
   const seq = useRef(0);
@@ -85,11 +87,13 @@ export function useResource<T>(load: () => Promise<T> | undefined, retain = fals
       if (id === seq.current)
         setIssue({
           kind:
-            e instanceof ApiError && e.status === 404
-              ? "missing"
-              : e instanceof ApiError && e.status === 403
-                ? "forbidden"
-                : "failed",
+            e instanceof ConnectionError
+              ? "offline"
+              : e instanceof ApiError && e.status === 404
+                ? "missing"
+                : e instanceof ApiError && e.status === 403
+                  ? "forbidden"
+                  : "failed",
           message: failure(e, "load this information"),
         });
     } finally {
@@ -338,6 +342,14 @@ export function date(iso: string) {
 }
 export function words(s: string) {
   return s.replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+export function violationBadge(outcome: unknown) {
+  return (
+    <span className="violation grid text-ds-foreground text-[0.8125rem] leading-[1.125rem] whitespace-normal">
+      <Badge tone="warn">{violationLabel}</Badge>
+      {outcome ? <span>{agentResult(outcome)}</span> : null}
+    </span>
+  );
 }
 export function label(a: CockpitAction) {
   return a.summary || words(a.action) + " · " + a.target;

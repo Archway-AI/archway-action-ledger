@@ -114,6 +114,18 @@ export function humanizeStatus(status: string): string {
   return sentenceCase(status) || "Unknown";
 }
 
+export { actionReason as alertDescription } from "./impact-preview";
+export const violationLabel = "Reported against a rule";
+export function reported(a: CockpitAction) {
+  return a.status === "recorded" && a.policyViolation;
+}
+export function agentResult(status: unknown) {
+  if (typeof status !== "string" || !status) return "";
+  const result = humanizeStatus(status).toLowerCase();
+  return result === "succeeded" || result === "failed"
+    ? "Agent says it " + result
+    : "Agent reports " + result;
+}
 export function actionStatus(a: CockpitAction) {
   if (a.status === "denied") {
     if (a.policyReason === "policy_rule_denied" || a.policyReason.startsWith("kill_switch_active:"))
@@ -126,24 +138,9 @@ export function actionStatus(a: CockpitAction) {
   return a.status;
 }
 export function statusBadgeTone(status: string): BadgeTone | "idle" {
-  if (
-    status === "succeeded" ||
-    status === "approved" ||
-    status === "reconciled" ||
-    status === "positive"
-  ) {
-    return "ok";
-  }
-  if (
-    status === "not_allowed" ||
-    status === "failed" ||
-    status === "denied" ||
-    status === "negative"
-  )
-    return "err";
-  if (status === "outcome_unknown" || status === "pending_approval" || status === "declined") {
-    return "warn";
-  }
+  if (["succeeded", "approved", "reconciled", "positive"].includes(status)) return "ok";
+  if (["not_allowed", "failed", "denied", "negative"].includes(status)) return "err";
+  if (["outcome_unknown", "pending_approval", "declined"].includes(status)) return "warn";
   return "idle";
 }
 
@@ -171,6 +168,9 @@ export function humanizeReasonCode(code: string): string {
   return sentenceCase(code);
 }
 
+export function reportedReceipt(r: CockpitReceipt) {
+  return r.verb === "action.recorded" && r.body["policyViolation"] === true;
+}
 export function humanizeReceiptVerb(verb: string): {
   readonly label: string;
   readonly tone: BadgeTone;
@@ -207,7 +207,10 @@ export function humanizeReceiptDetails(verb: string, body: Record<string, unknow
     policyReason.length > 0 &&
     !(verb === "action.recorded" && policyReason === "unmanaged_action_observed")
   ) {
-    const label = humanizePolicyReason(policyReason);
+    const label = humanizePolicyReason(
+      policyReason,
+      verb === "action.recorded" && body["policyViolation"] === true,
+    );
     if (decision === "require_approval" && policyReason === "policy_requires_approval")
       details.pop();
     if (!details.includes(label)) details.push(label);

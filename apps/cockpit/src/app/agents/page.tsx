@@ -83,6 +83,7 @@ export default function AgentsPage() {
           <Button onClick={() => filter("")}>Show all agents</Button>
         </div>
       )}
+      <small>Agents from keys, loaded requests and active stops.</small>
       <DataTable
         label="Known agents"
         rows={agents}
@@ -110,7 +111,6 @@ export default function AgentsPage() {
           },
         ]}
       />
-      <small>Agents from keys, loaded requests and active stops.</small>
       <h2>API keys</h2>
       <p className="text-sm text-ds-muted">
         Live and development keys can access {org.name} and ask for approval. Keys cannot approve

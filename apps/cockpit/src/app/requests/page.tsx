@@ -36,25 +36,12 @@ import {
   type CockpitAction,
   type CockpitReceipt,
 } from "../../lib/api";
-import {
-  actionObject,
-  receiptProblem,
-  newestFirst,
-  formatSentence,
-  humanizeReceiptVerb,
-  humanizeStatus,
-  statusBadgeTone,
-  humanizeRisk,
-  actionStatus,
-  humanizeReasonCode,
-  humanizeReceiptDetails,
-} from "../../lib/format";
+import * as fmt from "../../lib/format";
 import {
   projectDecisionCard,
   safeTraceUrl,
   extractSafeEvidence,
-  formatMoney,
-  humanizePolicyReason,
+  amount,
 } from "../../lib/impact-preview";
 import { withOrgParam } from "../../lib/org-selection";
 import {
@@ -77,6 +64,7 @@ import {
   date,
   words,
   label,
+  violationBadge,
 } from "../../components/workspace";
 import Link from "next/link";
 import { useWriteLock } from "../../lib/use-write-lock";
@@ -84,11 +72,6 @@ import { conflictText, decision, type Conflict } from "./decision";
 import { ConflictNotice } from "./conflict-notice";
 import { RouteButton } from "../../components/route-button";
 
-function amount(a: CockpitAction) {
-  return a.amountCents === null
-    ? null
-    : (a.currency && formatMoney(a.amountCents, a.currency)) || a.amountCents + " minor units";
-}
 function recipient(a: CockpitAction) {
   const customer = a.input["customerName"];
   return typeof customer === "string" && customer.trim() ? customer : a.target;
@@ -256,17 +239,20 @@ export default function RequestsPage() {
                   label: "What",
                   cell: (a) => <span className="font-medium">{label(a)}</span>,
                   detail: (a) =>
-                    isAlert
-                      ? humanizeStatus(actionStatus(a)) +
-                        " at " +
-                        date(a.createdAt) +
-                        ". " +
-                        humanizePolicyReason(a.policyReason)
-                      : "No result reported. " +
-                        (Number.isFinite(Date.parse(a.createdAt))
-                          ? "Started at " + date(a.createdAt) + ". "
-                          : "Start time not known. ") +
-                        [a.target, amount(a)].filter(Boolean).join(" · "),
+                    isAlert ? (
+                      <>
+                        {fmt.reported(a)
+                          ? violationBadge(a.outcome?.status)
+                          : fmt.humanizeStatus(fmt.actionStatus(a)) + " at "}
+                        {date(a.createdAt)}. {fmt.alertDescription(a)}
+                      </>
+                    ) : (
+                      "No result reported. " +
+                      (Number.isFinite(Date.parse(a.createdAt))
+                        ? "Started at " + date(a.createdAt) + ". "
+                        : "Start time not known. ") +
+                      [a.target, amount(a)].filter(Boolean).join(" · ")
+                    ),
                 },
                 {
                   id: "from",
@@ -394,8 +380,8 @@ export default function RequestsPage() {
             >
               {value.error?.code === "payload_digest_mismatch" ? (
                 <>
-                  <strong>{words(actionObject(value.action.action))} request changed</strong> Read
-                  the request again before you decide.
+                  <strong>{words(fmt.actionObject(value.action.action))} request changed</strong>{" "}
+                  Read the request again before you decide.
                 </>
               ) : (
                 <>
@@ -487,9 +473,11 @@ export default function RequestsPage() {
           icon={<TriangleAlert />}
           title={requests.issue === "slow" ? "Still loading" : "Approvals did not load"}
           description={
-            requests.issue === "slow" || requests.issue === "forbidden"
-              ? requests.error
-              : "We could not load requests. " + requests.error
+            requests.issue === "offline"
+              ? "We could not load requests. Try again to review them."
+              : requests.issue === "failed"
+                ? "We could not load requests. " + requests.error
+                : requests.error
           }
           primaryLabel="Try again"
           onPrimary={retry}
@@ -499,7 +487,7 @@ export default function RequestsPage() {
           icon={<Search />}
           className="md:pt-9"
           title={query.trim() ? `No request matches “${query.trim()}”` : "No matching requests"}
-          description="Search covers loaded pending requests only."
+          description="Search checks the requests loaded here."
           secondaryLabel="Clear search"
           onSecondary={() => {
             search("");
@@ -620,16 +608,19 @@ export default function RequestsPage() {
 }
 function Details({
   a,
+  permission,
   decided = false,
   decider,
 }: {
   a: CockpitAction;
+  permission?: string;
   decided?: boolean;
   decider?: string | undefined;
 }) {
   const { controls, org } = useWorkspace();
   const pattern = controls.data && matchingPolicyRule(controls.data.policy, a.action)?.action;
   const rulePath = pattern ? "/rules?rule=" + encodeURIComponent(pattern) : "/rules";
+  const source = fmt.reported(a) ? "Reported by" : "Asked by";
   const card = projectDecisionCard(a),
     trace = safeTraceUrl(a);
   return (
@@ -639,13 +630,15 @@ function Details({
       <Facts
         items={[
           ...(amount(a) ? [{ label: "Amount", value: amount(a) }] : []),
-          { label: "Target", value: a.target },
+          ...(a.status !== "outcome_unknown" ? [{ label: "Target", value: a.target }] : []),
           ...(typeof a.input["storeName"] === "string"
             ? [{ label: "Store", value: a.input["storeName"] }]
             : []),
-          { label: "Asked by", value: (a.agentName || a.agentId) + " · " + date(a.createdAt) },
+          ...(a.status === "outcome_unknown" ? [{ label: "About", value: a.target }] : []),
+          { label: source, value: (a.agentName || a.agentId) + " · " + date(a.createdAt) },
           ...(decider ? [{ label: "Decided by", value: decider }] : []),
-          { label: "Risk", value: humanizeRisk(a.risk) },
+          ...(decided ? [{ label: "Changes", value: a.outcome?.summary || "Not known" }] : []),
+          { label: "Risk", value: fmt.humanizeRisk(a.risk) },
           ...(a.status === "pending_approval"
             ? [{ label: "Approval expires", value: date(a.expiresAt) }]
             : []),
@@ -664,22 +657,19 @@ function Details({
             {String(value)}
           </p>
         ))}
-      <p>
-        {a.policyReason === "policy_requires_approval" ? (
-          <>
-            A rule asks for a person.{" "}
-            <Link className="underline" href={withOrgParam(rulePath, a.orgId)}>
-              View rules as they are today.
-            </Link>
-          </>
-        ) : (
-          humanizePolicyReason(a.policyReason)
+      {permission && <p className="text-[0.8125rem] text-ds-muted">{permission}</p>}
+      <p className="text-[0.8125rem] text-ds-muted">
+        {fmt.alertDescription(a)}{" "}
+        {a.policyReason === "policy_requires_approval" && (
+          <Link className="underline" href={withOrgParam(rulePath, a.orgId)}>
+            View rules as they are today.
+          </Link>
         )}
       </p>
       {a.input["impactPreview"] != null && <ImpactPreview {...card.impact} />}
-      {a.outcome && (
+      {a.outcome && !fmt.reported(a) && (
         <p>
-          {humanizeStatus(a.outcome.status)} {a.outcome.summary}
+          {fmt.humanizeStatus(a.outcome.status)} {!decided && a.outcome.summary}
         </p>
       )}
       {!decided && a.input["impactPreview"] != null && mayManage(org) && (
@@ -698,7 +688,15 @@ function Details({
     </div>
   );
 }
+const historyDot = "before:mr-2 before:text-ds-dim before:content-['•']";
 function historyEvent(r: CockpitReceipt, actor: string) {
+  if (fmt.reportedReceipt(r))
+    return (
+      <>
+        {violationBadge(r.body["outcomeStatus"])}
+        {actor}
+      </>
+    );
   switch (r.verb) {
     case "action.approved":
       return actor + " approved it";
@@ -709,7 +707,7 @@ function historyEvent(r: CockpitReceipt, actor: string) {
     case "action.proposed":
       if (r.body["decision"] === "require_approval") return actor + " asked for approval";
   }
-  return humanizeReceiptVerb(r.verb).label + " by " + actor;
+  return fmt.humanizeReceiptVerb(r.verb).label + " by " + actor;
 }
 
 function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
@@ -727,7 +725,7 @@ function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
   );
   const verification = check.data?.verification;
   const event = check.data?.receipts[0];
-  const problems = verification?.errors?.map(receiptProblem) ?? [];
+  const problems = verification?.errors?.map(fmt.receiptProblem) ?? [];
   const matchesEvent =
     event &&
     event.orgId === org.id &&
@@ -782,12 +780,18 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
     ? "declined"
     : receipts.some((r) => r.verb === "action.denied")
       ? "denied"
-      : actionStatus(a);
+      : fmt.actionStatus(a);
   return (
     <div className="stack">
       <PageActions
         title={label(a)}
-        titleBadge={<Badge tone={statusBadgeTone(status)}>{humanizeStatus(status)}</Badge>}
+        titleBadge={
+          fmt.reported(a) ? (
+            violationBadge(a.outcome?.status)
+          ) : (
+            <Badge tone={fmt.statusBadgeTone(status)}>{fmt.humanizeStatus(status)}</Badge>
+          )
+        }
         back={{ label: "Approvals", href: withOrgParam("/requests", a.orgId) }}
       >
         <RouteButton href={withOrgParam("/ledger", a.orgId)}>View receipts</RouteButton>
@@ -824,14 +828,16 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
           {(a.status === "expired" || a.rationale || extractSafeEvidence(a)) && (
             <Card>
               <CardHeader>
-                <CardTitle>Why {a.agentName || a.agentId} asked</CardTitle>
+                <CardTitle>
+                  {fmt.reported(a) ? "Agent report" : `Why ${a.agentName || a.agentId} asked`}
+                </CardTitle>
               </CardHeader>
               <CardContent className="stack">
                 {a.rationale && <p>{a.rationale}</p>}
                 {a.status === "expired" && (
                   <p>
-                    If the {actionObject(a.action)} is still needed, {a.agentName || a.agentId} must
-                    ask again.
+                    If the {fmt.actionObject(a.action)} is still needed, {a.agentName || a.agentId}{" "}
+                    must ask again.
                   </p>
                 )}
                 <RequestEvidence a={a} />
@@ -843,14 +849,14 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
               <CardTitle>What happened</CardTitle>
             </CardHeader>
             <CardContent className="stack">
-              {newestFirst(receipts).map((r) => (
+              {fmt.newestFirst(receipts).map((r) => (
                 <Link
                   className="flex justify-between gap-2"
                   key={r.id}
                   href={withOrgParam("/ledger?receipt=" + r.seq, a.orgId)}
                 >
                   <div>
-                    <div className="before:mr-2 before:text-ds-dim before:content-['•']">
+                    <div className={fmt.reportedReceipt(r) ? undefined : historyDot}>
                       {historyEvent(r, actorName(r, user, [a]))}
                     </div>
                     <div className="pl-3 text-[0.8125rem] text-ds-muted">
@@ -861,7 +867,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
                           : r.body["channel"] === "cockpit"
                             ? "In Action Ledger"
                             : null,
-                        ...humanizeReceiptDetails(r.verb, r.body),
+                        ...fmt.humanizeReceiptDetails(r.verb, r.body),
                         "Receipt " + r.seq,
                       ]
                         .filter(Boolean)
@@ -937,7 +943,7 @@ function Review({
   const leaveDialog = useGuard(
     dirty,
     declining
-      ? "The reason and note on this " + actionObject(a.action) + " are not saved."
+      ? "The reason and note on this " + fmt.actionObject(a.action) + " are not saved."
       : undefined,
   );
   const paused = controls.data?.activeSwitches.find(
@@ -952,7 +958,7 @@ function Review({
   const warning = renderWarning(pauseConflict ? paused?.reason : undefined);
   const viewer = !["owner", "admin", "approver"].includes(org.role);
   const pending = a.status === "pending_approval";
-  const object = actionObject(a.action);
+  const object = fmt.actionObject(a.action);
   function confirmChoice(value: NonNullable<typeof choice>) {
     if (longNote || longRef) {
       document.getElementById(longRef ? "result-reference" : "review-note")?.focus();
@@ -965,11 +971,7 @@ function Review({
       ? amount(a) + (recipient(a) === a.target ? " on " : " to ") + recipient(a)
       : null;
   const approve = "Approve " + object;
-  const next =
-    agentLabel(a, requests.data?.actions ?? []) +
-    " can act once on " +
-    a.target +
-    " immediately after approval. Check Activity for the result.";
+  const next = `Approval lets ${agentLabel(a, requests.data?.actions ?? [])} attempt this ${object} once. Check Activity for the result. It can run immediately after approval.`;
   const title =
     choice === "approve"
       ? approve
@@ -1008,7 +1010,7 @@ function Review({
           ? "Refund approved · " + [recipient(a), amount(a)].filter(Boolean).join(", ")
           : label(a) +
               " · " +
-              humanizeStatus(
+              fmt.humanizeStatus(
                 choice === "decline" && response.action.status === "denied"
                   ? "declined"
                   : response.action.status,
@@ -1115,11 +1117,12 @@ function Review({
                 Check with the provider before recording the result.
               </p>
             )}
-            {object === "refund" && amount(a) && <strong>{label(a)}</strong>}
-            <Details a={a} />
+            <Details
+              a={a}
+              permission={pending && !paused && !viewer && !refused && !stale ? next : ""}
+            />
           </>
         )}
-        {pending && !paused && !viewer && !refused && !stale && !declining && <p>{next}</p>}
         {declining && (
           <>
             <p>
@@ -1130,7 +1133,7 @@ function Review({
               legend="Why"
               options={DECLINE_REASON_OPTIONS.map(({ code }) => ({
                 value: code,
-                label: humanizeReasonCode(code),
+                label: fmt.humanizeReasonCode(code),
               }))}
               value={reason}
               onValueChange={(v) => setReason(v as DeclineReasonCode)}
@@ -1191,7 +1194,7 @@ function Review({
               </button>
             }
           >
-            {formatSentence(error)}
+            {fmt.formatSentence(error)}
           </Notice>
         )}
         {!declining && (
@@ -1220,12 +1223,12 @@ function Review({
               refund + " is not sent. This stops the request for " + a.target + "."
             ) : (
               <>
-                {label(a)} · {a.target} {amount(a)}.{" "}
+                {[label(a), a.target, amount(a)].filter(Boolean).join(" · ")}.{" "}
                 {choice === "approve"
                   ? next
                   : choice === "decline"
                     ? "This blocks the request."
-                    : "This records the result without running the action."}
+                    : "This records what happened. It does not run the action."}
               </>
             )}
           </Confirm>

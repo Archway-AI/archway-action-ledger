@@ -59,7 +59,7 @@ export class ApiError extends Error {
     this.currentStatus = currentStatus;
   }
 }
-class ConnectionError extends Error {}
+export class ConnectionError extends Error {}
 
 export function failure(e: unknown, task: string) {
   if (e instanceof ApiError && e.status === 404)
