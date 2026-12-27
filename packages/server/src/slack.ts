@@ -50,13 +50,17 @@ export function escapeSlackMrkdwn(raw: string): string {
     .slice(0, 300);
 }
 
-export function verifySlackSignature(params: {
+interface SlackRequest {
   signingSecret: string | undefined;
   timestampHeader: string | null;
   signatureHeader: string | null;
   rawBody: string;
   nowSeconds?: number;
-}): { ok: true } | { ok: false; reason: string } {
+}
+
+export function verifySlackSignature(
+  params: SlackRequest,
+): { ok: true } | { ok: false; reason: string } {
   if (!params.signingSecret || params.signingSecret.length < 16) {
     return { ok: false, reason: "slack_signing_secret_not_configured" };
   }
@@ -238,22 +242,15 @@ interface SlackInteractivePayload {
   actions?: Array<{ action_id?: string; value?: string }>;
 }
 
+function invalidInteraction(code: string, message: string) {
+  return { status: 400, body: { code, message } };
+}
+
 /** Handles Slack interactive button payloads after raw-body HMAC verification. */
-export async function handleSlackInteraction(params: {
-  service: ActionLedgerService;
-  signingSecret: string | undefined;
-  timestampHeader: string | null;
-  signatureHeader: string | null;
-  rawBody: string;
-  nowSeconds?: number;
-}): Promise<{ status: number; body: Record<string, unknown> }> {
-  const sig = verifySlackSignature({
-    signingSecret: params.signingSecret,
-    timestampHeader: params.timestampHeader,
-    signatureHeader: params.signatureHeader,
-    rawBody: params.rawBody,
-    ...(params.nowSeconds !== undefined ? { nowSeconds: params.nowSeconds } : {}),
-  });
+export async function handleSlackInteraction(
+  params: SlackRequest & { service: ActionLedgerService },
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const sig = verifySlackSignature(params);
   if (!sig.ok) {
     return { status: 401, body: { code: sig.reason, message: "Slack signature check failed." } };
   }
@@ -261,59 +258,38 @@ export async function handleSlackInteraction(params: {
   const form = new URLSearchParams(params.rawBody);
   const rawPayload = form.get("payload");
   if (!rawPayload) {
-    return {
-      status: 400,
-      body: { code: "missing_payload", message: "Missing Slack payload field." },
-    };
+    return invalidInteraction("missing_payload", "Missing Slack payload field.");
   }
 
   let payload: SlackInteractivePayload;
   try {
     payload = JSON.parse(rawPayload) as SlackInteractivePayload;
   } catch {
-    return {
-      status: 400,
-      body: { code: "invalid_payload", message: "Invalid Slack JSON payload." },
-    };
+    return invalidInteraction("invalid_payload", "Invalid Slack JSON payload.");
   }
 
   if (payload?.type !== "block_actions") {
-    return {
-      status: 400,
-      body: { code: "unsupported_interaction_type", message: "Expected block_actions payload." },
-    };
+    return invalidInteraction("unsupported_interaction_type", "Expected block_actions payload.");
   }
 
   const slackUserId = payload.user?.id;
   const act = payload.actions?.[0];
   if (!slackUserId || !act?.action_id || !act.value) {
-    return {
-      status: 400,
-      body: { code: "invalid_interaction", message: "Missing user or action." },
-    };
+    return invalidInteraction("invalid_interaction", "Missing user or action.");
   }
   if (act.action_id !== "archway_approve" && act.action_id !== "archway_decline") {
-    return {
-      status: 400,
-      body: { code: "unknown_action_id", message: "Unsupported Slack button." },
-    };
+    return invalidInteraction("unknown_action_id", "Unsupported Slack button.");
   }
 
   let parsedRawRef: unknown;
   try {
     parsedRawRef = JSON.parse(act.value);
   } catch {
-    return {
-      status: 400,
-      body: { code: "invalid_button_value", message: "Malformed button value." },
-    };
+    return invalidInteraction("invalid_button_value", "Malformed button value.");
   }
   const refParsed = SlackButtonRefSchema.safeParse(parsedRawRef);
   if (!refParsed.success) {
-    return {
-      status: 400,
-      body: { code: "incomplete_button_value", message: "Invalid or incomplete action ref." },
-    };
+    return invalidInteraction("incomplete_button_value", "Invalid or incomplete action ref.");
   }
   const ref = refParsed.data;
 

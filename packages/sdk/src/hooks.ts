@@ -108,6 +108,20 @@ function compactInput(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+function firstString(...values: unknown[]) {
+  return values.find((value) => typeof value === "string");
+}
+
+function objectInput(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function textField(value: unknown, limit: number) {
+  return firstString(value)?.trim().slice(0, limit) || undefined;
+}
+
 export function parseHookPayload(
   rawStdin: string,
   opts: { readonly harness?: HookHarness; readonly includeReadOnly?: boolean } = {},
@@ -115,49 +129,18 @@ export function parseHookPayload(
   const harness = opts.harness ?? "claude-code";
   const parsed = (rawStdin.trim() ? JSON.parse(rawStdin) : {}) as Record<string, unknown>;
   const toolName =
-    typeof parsed["tool_name"] === "string"
-      ? parsed["tool_name"]
-      : typeof parsed["toolName"] === "string"
-        ? parsed["toolName"]
-        : typeof parsed["action"] === "string"
-          ? parsed["action"]
-          : "unknown_tool";
-  const rawInput =
-    parsed["tool_input"] &&
-    typeof parsed["tool_input"] === "object" &&
-    !Array.isArray(parsed["tool_input"])
-      ? (parsed["tool_input"] as Record<string, unknown>)
-      : parsed["input"] && typeof parsed["input"] === "object" && !Array.isArray(parsed["input"])
-        ? (parsed["input"] as Record<string, unknown>)
-        : {};
-  const cwd = typeof parsed["cwd"] === "string" ? parsed["cwd"] : undefined;
-  const sessionId =
-    typeof parsed["session_id"] === "string"
-      ? parsed["session_id"]
-      : typeof parsed["runId"] === "string"
-        ? parsed["runId"]
-        : undefined;
+    firstString(parsed["tool_name"], parsed["toolName"], parsed["action"]) ?? "unknown_tool";
+  const rawInput = objectInput(parsed["tool_input"]) ?? objectInput(parsed["input"]) ?? {};
+  const cwd = firstString(parsed["cwd"]);
+  const sessionId = firstString(parsed["session_id"], parsed["runId"]);
   const ignored = !opts.includeReadOnly && DEFAULT_IGNORED_HOOK_TOOLS.has(toolName);
   const action =
     typeof parsed["action"] === "string" && ACTION_NAME_RE.test(parsed["action"])
       ? parsed["action"]
       : normalizeHookActionName(harness, toolName);
-  const target =
-    typeof parsed["target"] === "string" && parsed["target"].trim().length > 0
-      ? parsed["target"].trim().slice(0, 256)
-      : inferTarget(toolName, rawInput, cwd);
-
-  const rationale =
-    typeof parsed["rationale"] === "string" && parsed["rationale"].trim().length > 0
-      ? parsed["rationale"].trim().slice(0, 2000)
-      : typeof rawInput["description"] === "string" && rawInput["description"].trim().length > 0
-        ? rawInput["description"].trim().slice(0, 500)
-        : undefined;
-
-  const summary =
-    typeof parsed["summary"] === "string" && parsed["summary"].trim().length > 0
-      ? parsed["summary"].trim().slice(0, 280)
-      : `${toolName} on ${target}`.slice(0, 280);
+  const target = textField(parsed["target"], 256) ?? inferTarget(toolName, rawInput, cwd);
+  const rationale = textField(parsed["rationale"], 2000) ?? textField(rawInput["description"], 500);
+  const summary = textField(parsed["summary"], 280) ?? `${toolName} on ${target}`.slice(0, 280);
 
   const toolResp = parsed["tool_response"] as Record<string, unknown> | undefined;
   const isError =
@@ -193,7 +176,7 @@ export interface HookResult {
 
 export type PreHookMode = "advisory" | "enforce";
 
-function buildPreHookSpec(evt: NormalizedHookEvent) {
+function buildHookSpec(evt: NormalizedHookEvent) {
   return {
     action: evt.action,
     target: evt.target,
@@ -210,7 +193,7 @@ async function runEnforcingPreHook(
   ledger: ActionLedgerClient,
   evt: NormalizedHookEvent,
 ): Promise<HookResult> {
-  const proposed = await ledger.propose(buildPreHookSpec(evt));
+  const proposed = await ledger.propose(buildHookSpec(evt));
   if (proposed.action.status === "approved") {
     return {
       exitCode: 0,
@@ -233,7 +216,7 @@ async function runAdvisoryPreHook(
   ledger: ActionLedgerClient,
   evt: NormalizedHookEvent,
 ): Promise<HookResult> {
-  const preview = await ledger.preview(buildPreHookSpec(evt));
+  const preview = await ledger.preview(buildHookSpec(evt));
   if (preview.evaluation.decision === "auto") {
     return { exitCode: 0, stdout: "", stderr: "" };
   }
@@ -293,14 +276,7 @@ export async function runHookPost(
   }
   try {
     const res = await ledger.record({
-      action: evt.action,
-      target: evt.target,
-      input: evt.input,
-      risk: evt.risk,
-      summary: evt.summary,
-      ...(evt.rationale ? { rationale: evt.rationale } : {}),
-      ...(evt.runId ? { runId: evt.runId } : {}),
-      ...(evt.trace ? { trace: evt.trace } : {}),
+      ...buildHookSpec(evt),
       outcome: { status: evt.outcomeStatus },
     });
     return {
@@ -344,62 +320,22 @@ export async function runHookContext(
 }
 
 export function renderHookInstallConfig(target: "claude-code" | "codex"): string {
-  if (target === "claude-code") {
-    return JSON.stringify(
-      {
-        hooks: {
-          SessionStart: [
-            {
-              hooks: [
-                {
-                  type: "command",
-                  command: "npx -y @archwayai/action-ledger hook context --limit 3 --fail-open",
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          PreToolUse: [
-            {
-              matcher: "Bash|Write|Edit|mcp__.*",
-              hooks: [
-                {
-                  type: "command",
-                  command: "npx -y @archwayai/action-ledger hook pre --harness claude-code",
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-          PostToolUse: [
-            {
-              matcher: "Bash|Write|Edit|mcp__.*",
-              hooks: [
-                {
-                  type: "command",
-                  command:
-                    "npx -y @archwayai/action-ledger hook post --harness claude-code --fail-open",
-                  timeout: 5,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      null,
-      2,
-    );
-  }
+  const command = "npx -y @archwayai/action-ledger hook";
+  const context = `${command} context --limit 3 --fail-open`;
+  const pre = `${command} pre --harness ${target}`;
+  const post = `${command} post --harness ${target} --fail-open`;
+  const matcher = "Bash|Write|Edit|mcp__.*";
+  const hooks =
+    target === "claude-code"
+      ? {
+          SessionStart: commandHook(context),
+          PreToolUse: commandHook(pre, matcher),
+          PostToolUse: commandHook(post, matcher),
+        }
+      : { session_start: context, pre_tool: pre, post_tool: post };
+  return JSON.stringify({ hooks }, null, 2);
+}
 
-  return JSON.stringify(
-    {
-      hooks: {
-        session_start: "npx -y @archwayai/action-ledger hook context --limit 3 --fail-open",
-        pre_tool: "npx -y @archwayai/action-ledger hook pre --harness codex",
-        post_tool: "npx -y @archwayai/action-ledger hook post --harness codex --fail-open",
-      },
-    },
-    null,
-    2,
-  );
+function commandHook(command: string, matcher?: string) {
+  return [{ matcher, hooks: [{ type: "command", command, timeout: 5 }] }];
 }

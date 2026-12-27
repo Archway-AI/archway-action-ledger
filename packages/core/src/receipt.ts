@@ -54,20 +54,8 @@ export const RECEIPT_VERBS = [
 export type ReceiptVerb = (typeof RECEIPT_VERBS)[number];
 export type ReceiptActorType = "human" | "agent" | "system";
 
-export interface ReceiptRecord {
-  readonly id: string;
-  readonly orgId: string;
-  readonly seq: number;
-  readonly verb: ReceiptVerb;
-  readonly actionId: string | null;
-  readonly actorType: ReceiptActorType;
-  readonly actorId: string;
-  readonly payloadSha256: string | null;
-  readonly subjectRef: string | null;
+export interface ReceiptRecord extends BuildReceiptInput {
   readonly bodyDigest: string;
-  readonly body: Record<string, unknown>;
-  readonly createdAt: string;
-  readonly prevHash: string;
   readonly hash: string;
 }
 
@@ -150,25 +138,8 @@ export function buildReceipt(input: BuildReceiptInput): ReceiptRecord {
     throw new RangeError("receipt payloadSha256 must be 64 lowercase hex characters or null");
   }
   const bodyDigest = computeReceiptBodyDigest(input.body);
-  const hash = computeReceiptHash({
-    id: input.id,
-    orgId: input.orgId,
-    seq: input.seq,
-    verb: input.verb,
-    actionId: input.actionId,
-    actorType: input.actorType,
-    actorId: input.actorId,
-    payloadSha256: input.payloadSha256,
-    subjectRef: input.subjectRef,
-    bodyDigest,
-    createdAt: input.createdAt,
-    prevHash: input.prevHash,
-  });
-  return {
-    ...input,
-    bodyDigest,
-    hash,
-  };
+  const receipt = { ...input, bodyDigest };
+  return { ...receipt, hash: computeReceiptHash(receipt) };
 }
 
 /** Verifies an individual receipt's `bodyDigest` and envelope `hash` offline (useful for filtered subsets). */
@@ -180,20 +151,7 @@ export function verifyReceiptRecord(
     if (recomputedBody !== r.bodyDigest) {
       return { ok: false, reason: "body_digest_mismatch" };
     }
-    const recomputedHash = computeReceiptHash({
-      id: r.id,
-      orgId: r.orgId,
-      seq: r.seq,
-      verb: r.verb,
-      actionId: r.actionId,
-      actorType: r.actorType,
-      actorId: r.actorId,
-      payloadSha256: r.payloadSha256,
-      subjectRef: r.subjectRef,
-      bodyDigest: r.bodyDigest,
-      createdAt: r.createdAt,
-      prevHash: r.prevHash,
-    });
+    const recomputedHash = computeReceiptHash(r);
     if (recomputedHash !== r.hash) {
       return { ok: false, reason: "envelope_hash_mismatch" };
     }

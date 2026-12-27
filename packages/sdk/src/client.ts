@@ -1,3 +1,4 @@
+import { prepareToolAction } from "./tool-action.ts";
 import { randomUUID } from "node:crypto";
 import type {
   ActionOutcome,
@@ -53,11 +54,8 @@ export interface PreviewResponse {
   readonly evaluation: PolicyEvaluationResult;
 }
 
-export interface ProposeResponse {
-  readonly action: ActionSnapshot;
+export interface ProposeResponse extends RecordResponse {
   readonly warrant?: string;
-  readonly receipt: ReceiptRecord;
-  readonly replayed: boolean;
 }
 
 export interface ActionDetailResponse {
@@ -71,10 +69,13 @@ export interface CompleteResponse {
   readonly receipt: ReceiptRecord;
 }
 
-export interface RecordResponse {
-  readonly action: ActionSnapshot;
-  readonly receipt: ReceiptRecord;
+export interface RecordResponse extends CompleteResponse {
   readonly replayed: boolean;
+}
+
+interface ReceiptPage {
+  receipts: ReceiptRecord[];
+  verification: ChainVerificationResult;
 }
 
 export interface FeedbackQueryOptions {
@@ -154,6 +155,12 @@ export type GovernResult<T> =
       readonly approvalUrl: string;
     };
 
+function errorCodeOf(error: unknown) {
+  return error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : "";
+}
+
 function buildFeedbackQuery(queryOpts: FeedbackQueryOptions & { format?: string } = {}): string {
   const params = new URLSearchParams();
   if (queryOpts.action) params.set("action", queryOpts.action);
@@ -175,7 +182,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     path: string,
     body?: unknown,
     idempotencyKey?: string,
-  ): Promise<{ status: number; data: T }> {
+  ): Promise<T> {
     const headers: Record<string, string> = {
       authorization: `Bearer ${opts.apiKey}`,
     };
@@ -203,14 +210,14 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
             : "Verify ACTION_LEDGER_URL points to the Action Ledger API.",
       });
     }
+    const action = (json as { action?: { id?: unknown; status?: unknown } })?.action;
     const isDeniedActionProposal =
       method === "POST" &&
       path === "/v1/actions" &&
       res.status === 403 &&
-      typeof (json as { action?: { id?: unknown; status?: unknown } })?.action === "object" &&
-      (json as { action?: { id?: unknown; status?: unknown } })?.action !== null &&
-      typeof (json as { action?: { id?: unknown; status?: unknown } }).action?.id === "string" &&
-      (json as { action?: { id?: unknown; status?: unknown } }).action?.status === "denied";
+      typeof action === "object" &&
+      typeof action?.id === "string" &&
+      action.status === "denied";
 
     if (res.status >= 400 && !isDeniedActionProposal) {
       const ref = json as RefusalEnvelope;
@@ -223,52 +230,35 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
         ...(ref?.details ? { details: ref.details } : {}),
       });
     }
-    return { status: res.status, data: json as T };
+    return json as T;
   }
 
   async function preview(spec: ProposeActionInput): Promise<PreviewResponse> {
-    const { data } = await request<PreviewResponse>("POST", "/v1/actions?dryRun=true", spec);
-    return data;
+    return request("POST", "/v1/actions?dryRun=true", spec);
   }
 
   async function propose(
     spec: ProposeActionInput,
     idempotencyKey: string = randomUUID(),
   ): Promise<ProposeResponse> {
-    const { data } = await request<ProposeResponse>("POST", "/v1/actions", spec, idempotencyKey);
-    return data;
+    return request("POST", "/v1/actions", spec, idempotencyKey);
   }
 
   async function record(
     spec: RecordActionInput,
     idempotencyKey: string = randomUUID(),
   ): Promise<RecordResponse> {
-    const { data } = await request<RecordResponse>(
-      "POST",
-      "/v1/actions/record",
-      spec,
-      idempotencyKey,
-    );
-    return data;
+    return request("POST", "/v1/actions/record", spec, idempotencyKey);
   }
 
   async function outcome(actionId: string, payload: UpdateOutcomeInput): Promise<CompleteResponse> {
-    const { data } = await request<CompleteResponse>(
-      "POST",
-      `/v1/actions/${encodeURIComponent(actionId)}/outcome`,
-      payload,
-    );
-    return data;
+    return request("POST", `/v1/actions/${encodeURIComponent(actionId)}/outcome`, payload);
   }
 
   async function listFeedback(
     qOpts: FeedbackQueryOptions = {},
   ): Promise<{ readonly feedback: FeedbackEntry[] }> {
-    const { data } = await request<{ feedback: FeedbackEntry[] }>(
-      "GET",
-      `/v1/feedback${buildFeedbackQuery({ ...qOpts, format: "json" })}`,
-    );
-    return data;
+    return request("GET", `/v1/feedback${buildFeedbackQuery({ ...qOpts, format: "json" })}`);
   }
 
   async function getGuidanceMarkdown(qOpts: FeedbackQueryOptions = {}): Promise<string> {
@@ -291,23 +281,13 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
   }
 
   async function getAction(actionId: string): Promise<ActionDetailResponse> {
-    const { data } = await request<ActionDetailResponse>(
-      "GET",
-      `/v1/actions/${encodeURIComponent(actionId)}`,
-    );
-    return data;
+    return request("GET", `/v1/actions/${encodeURIComponent(actionId)}`);
   }
 
   async function verifyWarrant(
     warrant: string,
   ): Promise<{ ok: true; actionId: string; warrantId: string; payloadSha256: string }> {
-    const { data } = await request<{
-      ok: true;
-      actionId: string;
-      warrantId: string;
-      payloadSha256: string;
-    }>("POST", "/v1/warrants/verify", { warrant });
-    return data;
+    return request("POST", "/v1/warrants/verify", { warrant });
   }
 
   async function complete(
@@ -320,12 +300,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       summary?: string;
     },
   ): Promise<CompleteResponse> {
-    const { data } = await request<CompleteResponse>(
-      "POST",
-      `/v1/actions/${encodeURIComponent(actionId)}/complete`,
-      payload,
-    );
-    return data;
+    return request("POST", `/v1/actions/${encodeURIComponent(actionId)}/complete`, payload);
   }
 
   async function listReceipts(
@@ -337,10 +312,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
           readonly limit?: number;
           readonly verify?: boolean;
         },
-  ): Promise<{
-    receipts: ReceiptRecord[];
-    verification: ChainVerificationResult;
-  }> {
+  ): Promise<ReceiptPage> {
     const optsObj = typeof arg === "string" ? { actionId: arg } : (arg ?? {});
     const params = new URLSearchParams();
     if (optsObj.actionId) params.set("actionId", optsObj.actionId);
@@ -348,18 +320,11 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
     if (optsObj.limit !== undefined) params.set("limit", String(optsObj.limit));
     if (optsObj.verify) params.set("verify", "true");
     const qs = params.toString() ? `?${params.toString()}` : "";
-    const { data } = await request<{
-      receipts: ReceiptRecord[];
-      verification: ChainVerificationResult;
-    }>("GET", `/v1/receipts${qs}`);
-    return data;
+    return request("GET", `/v1/receipts${qs}`);
   }
 
   /** Paginates through the organization's entire receipt chain without silently truncating at 200. */
-  async function exportAllReceipts(pageSize = 500): Promise<{
-    receipts: ReceiptRecord[];
-    verification: ChainVerificationResult;
-  }> {
+  async function exportAllReceipts(pageSize = 500): Promise<ReceiptPage> {
     const all: ReceiptRecord[] = [];
     let afterSeq = 0;
     let verification: ChainVerificationResult | null = null;
@@ -465,29 +430,12 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       });
     } catch (err) {
       const errorCode = err instanceof Error ? err.name : "execution_error";
-      const directCode =
-        err instanceof Error &&
-        "code" in err &&
-        typeof (err as { code?: unknown }).code === "string"
-          ? (err as { code: string }).code
-          : "";
-      const causeCode =
-        err instanceof Error &&
-        err.cause &&
-        typeof err.cause === "object" &&
-        "code" in err.cause &&
-        typeof (err.cause as { code?: unknown }).code === "string"
-          ? (err.cause as { code: string }).code
-          : "";
+      const error = err instanceof Error ? err : undefined;
       const httpStatus =
-        err instanceof Error &&
-        "status" in err &&
-        typeof (err as { status?: unknown }).status === "number"
-          ? (err as { status: number }).status
-          : err instanceof Error &&
-              "statusCode" in err &&
-              typeof (err as { statusCode?: unknown }).statusCode === "number"
-            ? (err as { statusCode: number }).statusCode
+        error && "status" in error && typeof error.status === "number"
+          ? error.status
+          : error && "statusCode" in error && typeof error.statusCode === "number"
+            ? error.statusCode
             : null;
       const transportCodeRe =
         /^(ECONNRESET|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|ECONNREFUSED|UND_ERR_)/i;
@@ -497,8 +445,8 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
         /timeout|timed out|abort|network|fetch failed|econnreset|etimedout|socket|hang up/i.test(
           err.message,
         ) ||
-        transportCodeRe.test(directCode) ||
-        transportCodeRe.test(causeCode) ||
+        transportCodeRe.test(errorCodeOf(error)) ||
+        transportCodeRe.test(errorCodeOf(error?.cause)) ||
         httpStatus === 502 ||
         httpStatus === 503 ||
         httpStatus === 504;
@@ -546,41 +494,19 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
       }
   > {
     return async (input: TInput) => {
-      const amount = wrapOpts.amountCents?.(input);
-      const subject = wrapOpts.subject?.(input);
-      const summary = wrapOpts.summary?.(input);
-      const rationale = wrapOpts.rationale?.(input);
-      const trace = wrapOpts.trace?.(input);
-      const runId = typeof wrapOpts.runId === "function" ? wrapOpts.runId(input) : wrapOpts.runId;
-      const idemKey = wrapOpts.idempotencyKey?.(input);
+      const {
+        actionSpec,
+        proposal,
+        observation,
+        idempotencyKey: idemKey,
+      } = prepareToolAction(wrapOpts, input);
 
       if (wrapOpts.mode === "observe") {
         try {
           const result = await fn(input);
           const providerRef = wrapOpts.providerRefOf?.(result);
           try {
-            const recorded = await record(
-              {
-                action: wrapOpts.action,
-                target: wrapOpts.target(input),
-                input,
-                risk: wrapOpts.risk ?? "standard",
-                ...(subject ? { subject } : {}),
-                ...(summary ? { summary } : {}),
-                ...(rationale ? { rationale } : {}),
-                ...(trace ? { trace } : {}),
-                ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
-                ...(runId ? { runId } : {}),
-                ...(amount !== undefined
-                  ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
-                  : {}),
-                outcome: {
-                  status: "succeeded",
-                  ...(providerRef ? { providerRef } : {}),
-                },
-              },
-              idemKey,
-            );
+            const recorded = await record(observation(providerRef), idemKey);
             return {
               status: "recorded" as const,
               result,
@@ -597,19 +523,7 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
           try {
             await record(
               {
-                action: wrapOpts.action,
-                target: wrapOpts.target(input),
-                input,
-                risk: wrapOpts.risk ?? "standard",
-                ...(subject ? { subject } : {}),
-                ...(summary ? { summary } : {}),
-                ...(rationale ? { rationale } : {}),
-                ...(trace ? { trace } : {}),
-                ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
-                ...(runId ? { runId } : {}),
-                ...(amount !== undefined
-                  ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
-                  : {}),
+                ...actionSpec(),
                 outcome: {
                   status: "failed",
                   errorCode: err instanceof Error ? err.name : "execution_error",
@@ -624,39 +538,16 @@ export function createActionLedger(opts: ActionLedgerClientOptions) {
         }
       }
 
-      const requireApproval =
-        typeof wrapOpts.requireApproval === "function"
-          ? wrapOpts.requireApproval(input)
-          : wrapOpts.requireApproval;
-      return govern(
-        {
-          action: wrapOpts.action,
-          target: wrapOpts.target(input),
-          input,
-          risk: wrapOpts.risk ?? "standard",
-          ...(requireApproval ? { requireApproval: true } : {}),
-          ...(subject ? { subject } : {}),
-          ...(summary ? { summary } : {}),
-          ...(rationale ? { rationale } : {}),
-          ...(trace ? { trace } : {}),
-          ...(wrapOpts.agentName ? { agentName: wrapOpts.agentName } : {}),
-          ...(runId ? { runId } : {}),
-          ...(amount !== undefined
-            ? { amountCents: amount, currency: wrapOpts.currency ?? "USD" }
-            : {}),
-        },
-        () => fn(input),
-        {
-          ...(wrapOpts.waitForApprovalMs !== undefined
-            ? { waitForApprovalMs: wrapOpts.waitForApprovalMs }
-            : {}),
-          ...(idemKey ? { idempotencyKey: idemKey } : {}),
-          ...(wrapOpts.providerRefOf
-            ? { providerRefOf: (r) => wrapOpts.providerRefOf?.(r as TOutput) }
-            : {}),
-          ...(wrapOpts.onPendingApproval ? { onPendingApproval: wrapOpts.onPendingApproval } : {}),
-        },
-      );
+      return govern(proposal(), () => fn(input), {
+        ...(wrapOpts.waitForApprovalMs !== undefined
+          ? { waitForApprovalMs: wrapOpts.waitForApprovalMs }
+          : {}),
+        ...(idemKey ? { idempotencyKey: idemKey } : {}),
+        ...(wrapOpts.providerRefOf
+          ? { providerRefOf: (r) => wrapOpts.providerRefOf?.(r as TOutput) }
+          : {}),
+        ...(wrapOpts.onPendingApproval ? { onPendingApproval: wrapOpts.onPendingApproval } : {}),
+      });
     };
   }
 

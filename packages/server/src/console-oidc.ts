@@ -1,3 +1,4 @@
+import { readBoundedBody } from "./body.ts";
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 
 export interface ConsoleOidcJwk {
@@ -438,35 +439,16 @@ async function fetchRemoteJwks(
     if (!JWKS_CONTENT_TYPE_RE.test(contentType)) {
       throw new JwksUnavailableError("JWKS unexpected content-type");
     }
-    const declaredLen = Number(response.headers.get("content-length") ?? "0");
-    if (Number.isFinite(declaredLen) && declaredLen > MAX_JWKS_BYTES) {
-      throw new JwksUnavailableError("JWKS exceeds size cap");
-    }
-    if (!response.body) {
-      throw new JwksUnavailableError("JWKS empty response body");
-    }
-
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > MAX_JWKS_BYTES) {
-          await reader.cancel();
-          throw new JwksUnavailableError("JWKS exceeds size cap");
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
+    const bytes = await readBoundedBody(
+      response,
+      MAX_JWKS_BYTES,
+      () => new JwksUnavailableError("JWKS exceeds size cap"),
+    );
+    if (!bytes) throw new JwksUnavailableError("JWKS empty response body");
 
     let parsed: unknown;
     try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       parsed = JSON.parse(text);
     } catch {
       throw new JwksUnavailableError("JWKS response is not valid UTF-8 JSON");
@@ -621,19 +603,15 @@ export function createConsoleOidcVerifier(cfg: ConsoleOidcConfig) {
     if (!isPositiveSafeTimestamp(exp) || nowSec >= exp + clockSkewSeconds) {
       return invalidToken();
     }
-    const nbf = payload["nbf"];
-    if (
-      nbf !== undefined &&
-      (!isPositiveSafeTimestamp(nbf) || nbf >= exp || nbf > nowSec + clockSkewSeconds)
-    ) {
-      return invalidToken();
-    }
-    const iat = payload["iat"];
-    if (
-      iat !== undefined &&
-      (!isPositiveSafeTimestamp(iat) || iat >= exp || iat > nowSec + clockSkewSeconds)
-    ) {
-      return invalidToken();
+    for (const timestamp of [payload["nbf"], payload["iat"]]) {
+      if (
+        timestamp !== undefined &&
+        (!isPositiveSafeTimestamp(timestamp) ||
+          timestamp >= exp ||
+          timestamp > nowSec + clockSkewSeconds)
+      ) {
+        return invalidToken();
+      }
     }
 
     const sub = payload["sub"];
@@ -780,53 +758,33 @@ export function checkConsoleOidcOrgScope(params: {
       nextAction: "Re-authenticate with an organization-scoped Console session.",
     };
   }
-  if (params.mappedOrgId !== undefined) {
-    if (params.mappedOrgId !== params.orgId) {
-      return {
-        ok: false,
-        status: 403,
-        code: "org_mismatch",
-        message: "Console token is not authorized for this organization.",
-        nextAction: "Switch to the authorized organization or verify the org mapping.",
-      };
-    }
-    if (!params.orgRow) {
-      return {
-        ok: false,
-        status: 404,
-        code: "not_found",
-        message: "Organization or resource not found.",
-        nextAction: "Verify the organization ID and membership.",
-      };
-    }
-  } else {
-    if (!params.orgRow) {
-      if (params.orgId !== params.consoleOrgId) {
-        return {
-          ok: false,
-          status: 403,
-          code: "org_mismatch",
-          message: "Console token is not authorized for this organization.",
-          nextAction: "Switch to the authorized organization in Console.",
-        };
-      }
-      return {
-        ok: false,
-        status: 404,
-        code: "not_found",
-        message: "Organization or resource not found.",
-        nextAction: "Verify the organization ID and membership.",
-      };
-    }
-    if (params.orgRow.id !== params.consoleOrgId && params.orgRow.slug !== params.consoleOrgId) {
-      return {
-        ok: false,
-        status: 403,
-        code: "org_mismatch",
-        message: "Console token is not authorized for this organization.",
-        nextAction: "Switch to the authorized organization in Console.",
-      };
-    }
+  const { mappedOrgId, orgRow, orgId, consoleOrgId } = params;
+  const authorized =
+    mappedOrgId !== undefined
+      ? mappedOrgId === orgId
+      : orgRow
+        ? orgRow.id === consoleOrgId || orgRow.slug === consoleOrgId
+        : orgId === consoleOrgId;
+  if (!authorized) {
+    return {
+      ok: false,
+      status: 403,
+      code: "org_mismatch",
+      message: "Console token is not authorized for this organization.",
+      nextAction:
+        mappedOrgId !== undefined
+          ? "Switch to the authorized organization or verify the org mapping."
+          : "Switch to the authorized organization in Console.",
+    };
+  }
+  if (!orgRow) {
+    return {
+      ok: false,
+      status: 404,
+      code: "not_found",
+      message: "Organization or resource not found.",
+      nextAction: "Verify the organization ID and membership.",
+    };
   }
   if (params.orgRole !== "owner" && params.orgRole !== "admin") {
     return {
