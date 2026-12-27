@@ -26,8 +26,8 @@ export function ConflictNotice({
         <button
           className={
             panel
-              ? "basis-full text-right text-ds-foreground underline"
-              : "text-ds-foreground underline"
+              ? "basis-full text-right text-ds-muted text-[0.8125rem] font-medium underline"
+              : "text-ds-muted text-[0.8125rem] font-medium underline"
           }
           onClick={dismiss}
         >

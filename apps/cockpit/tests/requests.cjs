@@ -86,19 +86,29 @@ async function open(t, scenario) {
     if (key === "controls")
       return send({
         activeSwitches:
-          (scenario === "pauseRace" && counts.writes) ||
-          scenario === "global" ||
-          scenario === "overlap" ||
-          scenario === "viewer"
+          scenario === "manyStops"
             ? [
-                ...(!counts.releases.length
-                  ? [{ id: "global", scope: "org", reason: "All work", target: null }]
-                  : []),
-                ...(scenario === "global" || scenario === "pauseRace"
-                  ? []
-                  : [{ id: "single", scope: "agent", target: "desk", reason: "Review desk" }]),
+                ...Array.from({ length: 11 }, (_, i) => ({
+                  id: String(i),
+                  scope: "action",
+                  target: "item" + i,
+                  reason: "Check price " + (11 - i),
+                })),
+                { id: "global", scope: "org", reason: "All work", target: null },
               ]
-            : [],
+            : (scenario === "pauseRace" && counts.writes) ||
+                scenario === "global" ||
+                scenario === "overlap" ||
+                scenario === "viewer"
+              ? [
+                  ...(!counts.releases.length
+                    ? [{ id: "global", scope: "org", reason: "All work", target: null }]
+                    : []),
+                  ...(scenario === "global" || scenario === "pauseRace"
+                    ? []
+                    : [{ id: "single", scope: "agent", target: "desk", reason: "Review desk" }]),
+                ]
+              : [],
         apiKeys: [],
         policy: {
           version: 1,
@@ -1169,4 +1179,39 @@ test("unknown results describe a missing start time", async (t) => {
     await page.locator("main").innerText(),
     /No result reported\. Start time not known\./,
   );
+});
+
+test("approvals announce a pending count during a slow read", async (t) => {
+  const { page } = await open(t, { endpoint: "actions", status: "slow", hits: 0 });
+  await page.goto(base + "/requests");
+  await page.getByRole("link", { name: "Approvals, count loading" }).waitFor();
+});
+
+test("phone Back ignores a stale button after opening from a link", async (t) => {
+  const { page, button } = await open(t);
+  await page.setViewportSize({ width: 390, height: 680 });
+  await button("Filter").click();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    location.hash = "details-a";
+  });
+  await button("Back").click();
+  await button("Filter").waitFor();
+  assert.equal(await button("Filter").evaluate((el) => document.activeElement === el), false);
+  await button("Open Second refund").click();
+  await button("Back").click();
+  await button("Open Second refund").waitFor();
+  assert.ok(await button("Open Second refund").evaluate((el) => document.activeElement === el));
+});
+
+test("many stops keep the newest and organization reasons above a link to all stops", async (t) => {
+  const { page } = await open(t, "manyStops");
+  const notices = page.getByRole("alert").filter({ hasText: "paused" });
+  assert.equal(await notices.count(), 2);
+  assert.match(await notices.first().innerText(), /Check price 11/);
+  assert.match(await notices.last().innerText(), /All work/);
+  await page.getByRole("link", { name: "10 more stops" }).click();
+  const table = page.getByRole("table", { name: "Active stops" });
+  await table.waitFor();
+  assert.equal(await table.getByRole("button", { name: "Resume" }).count(), 12);
 });

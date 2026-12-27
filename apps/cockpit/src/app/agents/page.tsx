@@ -72,7 +72,9 @@ export default function AgentsPage() {
           </Button>
         </PageActions>
       ) : (
-        <p>Only owners and administrators can manage keys.</p>
+        <p className="text-[0.8125rem] text-ds-dim">
+          Only owners and administrators can manage keys.
+        </p>
       )}
       <Success message={message} />
       {agent && (
@@ -116,12 +118,12 @@ export default function AgentsPage() {
       </p>
       {!rows.length ? (
         <div className="rounded-lg border border-ds-line">
-          <table aria-label="API keys" className="w-full text-left text-ds-muted text-sm">
-            <thead className="text-xs">
+          <table aria-label="API keys" className="w-full text-left text-ds-muted text-[0.8125rem]">
+            <thead className="text-xs text-ds-dim">
               <tr>
-                <th className="px-4 py-2 font-medium">Key</th>
-                <th className="px-4 py-2 font-medium">Agent</th>
-                <th className="px-4 py-2 font-medium">Used for</th>
+                <th className="px-4 py-2.5 font-normal">Key</th>
+                <th className="px-4 py-2.5 font-normal">Agent</th>
+                <th className="px-4 py-2.5 font-normal">Used for</th>
               </tr>
             </thead>
             <tbody>
@@ -142,7 +144,11 @@ export default function AgentsPage() {
             {
               id: "key",
               label: "Key",
-              cell: (k) => <TableName>{k.name}</TableName>,
+              cell: (k) => (
+                <span className="font-medium">
+                  <TableName>{k.name}</TableName>
+                </span>
+              ),
               detail: (k) => date(k.createdAt),
               phone: "primary",
             },
@@ -238,7 +244,7 @@ export default function AgentsPage() {
             </div>
 
             <Disclosure summary="For developers">
-              <label>
+              <label className="field-label grid gap-1.5">
                 Agent ID
                 <Input
                   maxLength={120}
@@ -249,7 +255,11 @@ export default function AgentsPage() {
                 <small>Optional. Up to 120 characters. If blank, uses default-agent.</small>
               </label>
             </Disclosure>
-            {error && <p role="alert">{error}</p>}
+            {error && (
+              <p className="text-[0.8125rem]" role="alert">
+                {error}
+              </p>
+            )}
           </div>
         </KeyEditor>
       )}

@@ -179,7 +179,7 @@ packages:
     engines: {node: '>=10'}
 
   '@archwayai/ui@file:apps/cockpit/archwayai-ui-0.14.0.tgz':
-    resolution: {integrity: sha512-2tyDWbJzWolvi42Fc6u4RULezFViIaap6+yuNi0gSMqro+rHAtkZDQtw7KnuMpBiX+jTzGAuOHKRLxmULKU2sA==, tarball: file:apps/cockpit/archwayai-ui-0.14.0.tgz}
+    resolution: {integrity: sha512-wU9NVzcH6jYuG/pevhOiFzrgG15k06lHe4uw7EbvQnpZ5I9D8xtS7sB4qSqR9YpMQhb6QFLF2K0/yiSDfk99/w==, tarball: file:apps/cockpit/archwayai-ui-0.14.0.tgz}
     version: 0.14.0
     engines: {node: '>=22.6.0', pnpm: '>=10.0.0'}
     peerDependencies:

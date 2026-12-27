@@ -208,7 +208,7 @@ export default function ActivityPage() {
           />
           <Popover open={moreOpen} onOpenChange={setMoreOpen}>
             <PopoverTrigger asChild>
-              <Button size="sm" variant="ghost">
+              <Button size="sm" variant="ghost" className="font-normal text-ds-muted">
                 {selectedFilter === "all" || selectedFilter === "violations"
                   ? "More"
                   : filters[selectedFilter]}
@@ -351,7 +351,10 @@ export default function ActivityPage() {
                   <tr className="activity-heading">
                     <th scope="rowgroup" colSpan={5}>
                       <h2>
-                        {heading} <span className="text-ds-muted font-normal">{items.length}</span>
+                        {heading}{" "}
+                        <span className="text-[0.8125rem] text-ds-dim font-normal">
+                          {items.length}
+                        </span>
                       </h2>
                     </th>
                     <td data-compact-hidden="" />
@@ -411,7 +414,10 @@ export default function ActivityPage() {
                             </span>
                           )}
                           {rowReceipt ? (
-                            <Link href={withOrgParam("/ledger?receipt=" + rowReceipt.seq, org.id)}>
+                            <Link
+                              className="text-[0.8125rem] text-ds-muted font-medium"
+                              href={withOrgParam("/ledger?receipt=" + rowReceipt.seq, org.id)}
+                            >
                               Receipt
                             </Link>
                           ) : a.status === "succeeded" && !recent.data ? (
@@ -430,7 +436,10 @@ export default function ActivityPage() {
                   {preview && (
                     <tr className="activity-heading">
                       <td colSpan={5}>
-                        <button className="text-ds-muted" onClick={() => setExpanded(true)}>
+                        <button
+                          className="text-[0.8125rem] text-ds-muted"
+                          onClick={() => setExpanded(true)}
+                        >
                           Show {items.length - 3} more
                         </button>
                       </td>
@@ -576,7 +585,14 @@ function Coach({
         <small role={note.trim().length > 1000 ? "alert" : undefined}>Up to 1,000 characters</small>
         {feedback && <small>Previous feedback · {feedback}</small>}
         {receipt && (
-          <Link className="underline" href={withOrgParam("/ledger?receipt=" + receipt, org.id)}>
+          <Link
+            className={
+              feedback
+                ? "underline text-[0.8125rem] text-ds-muted font-medium"
+                : "underline text-[0.8125rem] text-ds-dim"
+            }
+            href={withOrgParam("/ledger?receipt=" + receipt, org.id)}
+          >
             View receipt {receipt}
           </Link>
         )}
@@ -585,7 +601,11 @@ function Coach({
             You can view this feedback. Only owners, administrators and approvers can save it.
           </small>
         )}
-        {error && <p role="alert">{formatSentence(error)}</p>}
+        {error && (
+          <p role="alert" className="text-[0.8125rem]">
+            {formatSentence(error)}
+          </p>
+        )}
         <Disclosure summary="For developers">
           <Link
             className="underline"

@@ -4,7 +4,16 @@ import { downloadFeedback } from "../../lib/exports";
 import { useCallback } from "react";
 import { PageActions } from "@archwayai/ui/frame";
 import { Clock } from "lucide-react";
-import { EmptyState, DataTable, Badge, MetricStrip, Button } from "@archwayai/ui/ui";
+import {
+  EmptyState,
+  DataTable,
+  Badge,
+  MetricStrip,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+} from "@archwayai/ui/ui";
 import Link from "next/link";
 import { cockpitApi, type BriefResponse } from "../../lib/api";
 import { humanizeReasonCode, humanizeStatus } from "../../lib/format";
@@ -98,17 +107,17 @@ export default function BriefPage() {
           { label: "Succeeded", value: brief.counts["succeeded"] ?? 0 },
           { label: "Logged", value: brief.counts["recorded"] ?? 0 },
           { label: "Waiting", value: brief.counts["pending_approval"] ?? 0 },
-          { label: "Policy alerts", value: brief.policyViolations ?? "Not supplied" },
+          { label: "Policy alerts", value: brief.policyViolations ?? "-" },
           {
             label: "Good calls",
-            value: brief.feedbackCounts ? (brief.feedbackCounts["reinforce"] ?? 0) : "Not supplied",
+            value: brief.feedbackCounts ? (brief.feedbackCounts["reinforce"] ?? 0) : "-",
             caption: brief.feedbackCounts
               ? (brief.feedbackCounts["correct"] ?? 0) + " marked needs change"
               : "",
           },
         ]}
       />
-      <h2>Could an agent do more on its own?</h2>
+      <h2 className="max-sm:text-sm! max-sm:font-medium!">Could an agent do more on its own?</h2>
       {!brief.autonomyRollup ? (
         <p>Agent reviews unavailable.</p>
       ) : !brief.autonomyRollup.length ? (
@@ -120,7 +129,6 @@ export default function BriefPage() {
       ) : (
         <DataTable
           label="Agent reviews"
-
           rows={brief.autonomyRollup ?? []}
           rowId={(r) => JSON.stringify([r.agentId, r.action])}
           columns={[
@@ -133,7 +141,8 @@ export default function BriefPage() {
                   <TableName>{agentLabel(r, brief.autonomyRollup ?? [])}</TableName>
                   <span className="compact">
                     {" "}
-                    · {r.totalActions} actions · {r.reviewedCount} review signals ·{" "}
+                    · {r.totalActions} {r.totalActions === 1 ? "action" : "actions"} ·{" "}
+                    {r.reviewedCount} {r.reviewedCount === 1 ? "review signal" : "review signals"} ·{" "}
                     {rung[r.currentRung]}
                   </span>
                 </>
@@ -172,23 +181,30 @@ export default function BriefPage() {
       {brief.autonomyRollup?.length ? (
         <small>Good: approvals and good calls out of all reviews. "Not now" does not count.</small>
       ) : null}
-      <section className="rounded-lg border border-ds-line">
-        <h2 className="px-4 py-3">Recent decisions by people</h2>
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent decisions by people</CardTitle>
+        </CardHeader>
         {rows.length ? (
           rows.map((row) => (
-            <div className="flex items-center gap-3 border-t border-ds-line px-4 py-3" key={row.id}>
+            <div
+              className="flex items-center gap-3 [&+div]:border-t border-ds-line px-4 py-3"
+              key={row.id}
+            >
               <div className="flex-1 sm:flex sm:items-center sm:justify-between">
                 <div>
                   {row.actorLabel} {row.summary}
-                  <div className="text-ds-muted">
+                  <div className="text-[0.8125rem] text-ds-dim">
                     In {row.channel}
                     <span className="sm:hidden"> · {row.timeLabel}</span>
                   </div>
                 </div>
-                <time className="hidden text-ds-muted sm:block">{row.timeLabel}</time>
+                <time className="hidden text-[0.8125rem] text-ds-dim sm:block">
+                  {row.timeLabel}
+                </time>
               </div>
               <Link
-                className="rounded-md border border-ds-line px-3 py-1 text-sm font-medium"
+                className="rounded-md border border-ds-line px-3 py-1.5 text-[0.8125rem] font-medium"
                 href={row.inspectHref}
               >
                 Inspect
@@ -196,9 +212,11 @@ export default function BriefPage() {
             </div>
           ))
         ) : (
-          <p className="border-t border-ds-line px-4 py-3">No decisions yet.</p>
+          <p className="text-[0.8125rem] text-ds-muted sm:text-ds-dim px-4 py-3">
+            No decisions yet.
+          </p>
         )}
-      </section>
+      </Card>
     </div>
   );
 }

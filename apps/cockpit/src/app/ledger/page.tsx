@@ -127,9 +127,11 @@ export default function LedgerPage() {
           {verification ? (
             <Badge tone="ok">{verification.count.toLocaleString("en-US")} receipts checked</Badge>
           ) : (
-            <Badge>Checking receipts</Badge>
+            <Badge tone="idle">Checking receipts</Badge>
           )}
-          <small>Each receipt links to the one before it, so a change shows.</small>
+          <small className="text-[0.8125rem] text-ds-dim">
+            Each receipt links to the one before it, so a change shows.
+          </small>
         </div>
       ) : (
         <div role="alert" className="stack">
@@ -142,7 +144,7 @@ export default function LedgerPage() {
                   <strong>{problem.title}</strong> {problem.detail}{" "}
                 </span>
               ))}
-              <span className="text-ds-muted">
+              <span className="text-[0.8125rem] text-ds-muted">
                 The record may have changed. Export the receipts and ask an owner to look.
               </span>
             </div>
@@ -433,7 +435,7 @@ export default function LedgerPage() {
               ]}
             />
             {failed && (
-              <div role="alert" className="text-ds-muted! text-sm">
+              <div role="alert" className="text-ds-dim! text-[0.8125rem]">
                 {problems.map((problem, i) => (
                   <p key={i}>
                     {problem.title} {problem.detail}

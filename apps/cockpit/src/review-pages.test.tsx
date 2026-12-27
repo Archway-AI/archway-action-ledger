@@ -410,7 +410,7 @@ it("distinguishes missing Brief data from returned empty groups", () => {
   const partial = show(Brief, "", empty, { counts: {}, notableDecisions: [] });
   expect(partial).not.toContain("0 marked needs change");
   expect(partial).not.toContain("No agent work yet");
-  expect(partial).toContain("Not supplied");
+  expect(partial.match(/>-</g)).toHaveLength(2);
   const complete = show(Brief, "", empty, {
     counts: {},
     feedbackCounts: {},
@@ -519,4 +519,16 @@ it("replaces a repeated Brief headline with retry guidance but keeps specific er
   expect(show(Brief, "", empty, new Error("Check your organization."))).toContain(
     "Check your organization.",
   );
+});
+
+it("shows connection guidance once under the receipt load heading", () => {
+  const html = show(
+    Ledger,
+    "",
+    empty,
+    new Error("Could not load this information. Check your connection and try again."),
+  );
+  expect(html).toContain("Could not load receipts");
+  expect(html).toContain("Check your connection and try again.");
+  expect(html).not.toContain("Could not load this information.");
 });

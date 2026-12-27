@@ -22,8 +22,32 @@ body {
   font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
-.stack h2 {
+.stack h2,
+.stack strong {
+  font-weight: 500;
+}
+.stack:not(.feedback-form) > h2 {
   font-weight: 600;
+  font-size: 0.9375rem;
+}
+.stack > label,
+.stack small,
+.field-label {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+.stack > label,
+.field-label {
+  font-weight: 500;
+}
+.stack small,
+.field-label small {
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.stack small:not([role="alert"]),
+.field-label small {
+  color: var(--ds-dim);
 }
 .stack > label {
   display: grid;
@@ -52,9 +76,6 @@ body {
   .compact {
     display: inline;
   }
-}
-.stack > small:not([role="alert"]) {
-  color: var(--ds-dim);
 }
 .stack [data-slot="facts"] > div {
   padding-inline: 0;
@@ -153,9 +174,7 @@ textarea[aria-invalid="true"] {
 }
 .result-choices button {
   padding-inline: 0.375rem;
-  font-size: 0.8125rem;
   white-space: normal;
-  min-height: 2.25rem;
 }
 @media (max-width: 22rem) {
   .result-choices {
@@ -385,5 +404,11 @@ textarea[aria-invalid="true"] {
   }
   table[aria-label="Known agents"] [data-phone="actions"]:empty {
     display: none;
+  }
+}
+
+@container aui-table (min-width: 48rem) {
+  table[aria-label="Known agents"] {
+    --agent-column: 68%;
   }
 }

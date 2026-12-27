@@ -230,7 +230,10 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           role="alert"
           icon={<Lock />}
           title="Could not load your account"
-          description={sessionError}
+          description={sessionError.replace(
+            /^Could not load your account\. (?=Check your connection and try again\.$)/,
+            "",
+          )}
           primaryLabel="Try again"
           onPrimary={() => retry((v) => v + 1)}
           secondaryLabel="Sign in"
@@ -303,6 +306,12 @@ function OrganizationFrame({
   }, [org, controls.refresh, requests.refresh]);
   const count = attention(requests.data);
   const page = PAGES.find((item) => item.href === pathname) ?? APPROVALS;
+  const stops = page === STOPS ? [] : (controls.data?.activeSwitches ?? []);
+  // Controls arrive newest first. Always keep an organization pause visible.
+  const notices = stops.slice(0, 2);
+  const globalStop = stops.find((stop) => stop.scope === "org");
+  if (globalStop && !notices.includes(globalStop)) notices[1] = globalStop;
+  const remaining = stops.length - notices.length;
   const controlPage = page === RULES || page === STOPS || page === AGENTS;
   const [recent, setRecent] = useState<(typeof PAGES)[number][]>([]);
   useEffect(() => {
@@ -373,7 +382,12 @@ function OrganizationFrame({
                   items: [
                     typeof count === "string"
                       ? { ...APPROVALS, count: 500, countAtLeast: true }
-                      : { ...APPROVALS, count },
+                      : {
+                          ...APPROVALS,
+                          count,
+                          countLoading:
+                            count === undefined && (!requests.error || requests.issue === "slow"),
+                        },
                     ACTIVITY,
                     RECEIPTS,
                     BRIEF,
@@ -425,31 +439,37 @@ function OrganizationFrame({
                 <Load resource={controls} />
               ))
             )}
-            {controls.data?.activeSwitches
-              .filter(() => page !== STOPS)
-              .map((sw) => (
-                <p
-                  className="pause-notice flex items-center justify-between gap-2 rounded-lg border border-ds-edge p-3"
-                  key={sw.id}
-                  role="alert"
+            {notices.map((sw) => (
+              <p
+                className="pause-notice flex items-center justify-between gap-2 rounded-lg border border-ds-edge p-3"
+                key={sw.id}
+                role="alert"
+              >
+                <TriangleAlert size={16} className="text-ds-foreground" />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  {sw.scope === "org"
+                    ? "All agents are paused."
+                    : sw.scope === "agent" && sw.target
+                      ? agentName(sw.target, requests.data?.actions ?? [])
+                      : sw.target}
+                  {sw.scope === "org" ? " " : " paused · "}“{sw.reason}”
+                </span>
+                <Link
+                  className="shrink-0 rounded-md border border-ds-line px-3 py-1.5 text-[0.8125rem] font-medium"
+                  href={withOrgParam("/stops", org.id)}
                 >
-                  <TriangleAlert size={16} className="text-ds-foreground" />
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                    {sw.scope === "org"
-                      ? "All agents are paused."
-                      : sw.scope === "agent" && sw.target
-                        ? agentName(sw.target, requests.data?.actions ?? [])
-                        : sw.target}
-                    {sw.scope === "org" ? " " : " paused · "}“{sw.reason}”
-                  </span>
-                  <Link
-                    className="shrink-0 rounded-md border border-ds-line px-3 py-1 text-sm font-medium"
-                    href={withOrgParam("/stops", org.id)}
-                  >
-                    Stop switches
-                  </Link>
-                </p>
-              ))}
+                  Stop switches
+                </Link>
+              </p>
+            ))}
+            {remaining > 0 && (
+              <Link
+                className="block text-[0.8125rem] text-ds-muted underline"
+                href={withOrgParam("/stops", org.id)}
+              >
+                {remaining} more {remaining === 1 ? "stop" : "stops"}
+              </Link>
+            )}
           </>
         )}
         {org ? (

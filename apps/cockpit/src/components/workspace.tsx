@@ -119,10 +119,12 @@ export function Notice({ children, action }: { children: ReactNode; action?: Rea
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line px-3 py-2"
+      className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line bg-ds-rail px-4 py-3"
     >
       <TriangleAlert size={16} aria-hidden className="shrink-0 text-ds-muted" />
-      <span className="min-w-0 flex-1 text-ds-muted [&_strong]:text-ds-foreground">{children}</span>
+      <span className="min-w-0 flex-1 text-[0.8125rem] leading-[1.125rem] text-ds-muted [&_strong]:text-sm [&_strong]:font-medium [&_strong]:text-ds-foreground">
+        {children}
+      </span>
       {action}
     </div>
   );
@@ -160,7 +162,10 @@ export function LoadFailure({
       role="alert"
       icon={<TriangleAlert />}
       title={resource.issue === "slow" ? "Still loading" : title}
-      description={resource.error}
+      description={resource.error.replace(
+        /^Could not load this information\. (?=Check your connection and try again\.$)/,
+        "",
+      )}
       secondaryLabel="Try again"
       onSecondary={resource.refresh}
     />
@@ -355,11 +360,22 @@ export function useRecordParam(name: "action" | "receipt" | "new") {
   const [value, set] = useParam(name);
   const phone = usePhoneLayout();
   const origin = useRef<{ button: HTMLButtonElement; top: number } | null>(null);
+  const click = useRef<MouseEvent | null>(null);
   // Safari can activate a button without making it the active element.
   function remember(event: ReactMouseEvent) {
     if (value || (!phone && name !== "new")) return;
-    const button = event.target instanceof Element && event.target.closest("button");
-    if (button) origin.current = { button, top: window.scrollY };
+    click.current = event.nativeEvent;
+  }
+  function select(next: string) {
+    // A link or hash change can open a record after an unrelated button click.
+    if (!value && next) {
+      const event = click.current;
+      const button =
+        event?.eventPhase && event.target instanceof Element && event.target.closest("button");
+      origin.current = button ? { button, top: window.scrollY } : null;
+      click.current = null;
+    }
+    set(next);
   }
   useLayoutEffect(() => {
     if (value || !origin.current) return;
@@ -369,7 +385,7 @@ export function useRecordParam(name: "action" | "receipt" | "new") {
     window.scrollTo(0, top);
     button.focus({ preventScroll: true });
   }, [value]);
-  return [value, set, remember] as const;
+  return [value, select, remember] as const;
 }
 export function mayManage(org: OrgSummary) {
   return org.role === "owner" || org.role === "admin";

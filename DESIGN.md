@@ -44,3 +44,5 @@ Activity groups share one heading row. Phones show authorization filters above S
 Activity places each group heading above a separate card. Working and Done describe executing and successful actions. Paired panel buttons sit together at the right. Capped lists keep counts inside their cards. Receipt paging errors appear above the list with Try again. On phones, a pause shows its reason and Resume agents below its status.
 
 On phones, Create a key and Your view keep the shared bar above Back. The key form keeps its draft guard and opens the one-time key in a dialog after creation. Activity uses the same headings during loading as it does for results. Empty verified ledgers keep the checked count and omit the paging line.
+
+Stop switches places the source of the agent list above the roster. Other pages show up to two pause notices, always including the newest stop and any organization pause. A count links to the remaining reasons and controls on Stop switches. Back restores focus only to the button that opened the record.

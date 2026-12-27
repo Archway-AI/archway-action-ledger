@@ -20,6 +20,8 @@ import {
   Button,
   Facts,
   Card,
+  CardHeader,
+  CardTitle,
   CardContent,
   DataTable,
   Badge,
@@ -105,7 +107,7 @@ function RequestEvidence({ a }: { a: CockpitAction }) {
     );
   return (
     <div>
-      <p className="mb-2 text-ds-muted">
+      <p className="mb-2 text-[0.8125rem] text-ds-dim">
         {typeof a.input["customerName"] === "string" ? "Photos from " + recipient(a) : "Evidence"}
       </p>
       <EvidenceThumb {...evidence} className="h-24 w-32" />
@@ -252,7 +254,7 @@ export default function RequestsPage() {
                 {
                   id: "what",
                   label: "What",
-                  cell: label,
+                  cell: (a) => <span className="font-medium">{label(a)}</span>,
                   detail: (a) =>
                     isAlert
                       ? humanizeStatus(actionStatus(a)) +
@@ -456,7 +458,7 @@ export default function RequestsPage() {
               .join(", ")}
           </span>
           <button
-            className="underline text-sm"
+            className="underline text-[0.8125rem] font-medium text-ds-muted"
             onClick={() => document.getElementById("attention")?.focus()}
           >
             See below
@@ -762,7 +764,9 @@ function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
   }
   return (
     <div className="flex justify-between">
-      <Link href={href}>Receipt {receipt.seq}</Link>
+      <Link className="text-[0.8125rem] text-ds-muted" href={href}>
+        Receipt {receipt.seq}
+      </Link>
       <Badge tone="ok">Checked</Badge>
     </div>
   );
@@ -804,8 +808,10 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
             </CardContent>
           </Card>
           <Card>
+            <CardHeader>
+              <CardTitle>Proof</CardTitle>
+            </CardHeader>
             <CardContent className="stack">
-              <h2>Proof</h2>
               <Facts items={[{ label: "Receipts", value: String(receipts.length) }]} />
               {latest && <ReceiptCheck key={latest.id} receipt={latest} />}
               <Disclosure summary="For developers">
@@ -817,8 +823,10 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
         <div className="stack lg:col-start-1 lg:row-start-1">
           {(a.status === "expired" || a.rationale || extractSafeEvidence(a)) && (
             <Card>
+              <CardHeader>
+                <CardTitle>Why {a.agentName || a.agentId} asked</CardTitle>
+              </CardHeader>
               <CardContent className="stack">
-                <h2>Why {a.agentName || a.agentId} asked</h2>
                 {a.rationale && <p>{a.rationale}</p>}
                 {a.status === "expired" && (
                   <p>
@@ -831,8 +839,10 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
             </Card>
           )}
           <Card>
+            <CardHeader>
+              <CardTitle>What happened</CardTitle>
+            </CardHeader>
             <CardContent className="stack">
-              <h2>What happened</h2>
               {newestFirst(receipts).map((r) => (
                 <Link
                   className="flex justify-between gap-2"
@@ -840,7 +850,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
                   href={withOrgParam("/ledger?receipt=" + r.seq, a.orgId)}
                 >
                   <div>
-                    <div className="font-medium before:mr-2 before:text-ds-dim before:content-['•']">
+                    <div className="before:mr-2 before:text-ds-dim before:content-['•']">
                       {historyEvent(r, actorName(r, user, [a]))}
                     </div>
                     <div className="pl-3 text-[0.8125rem] text-ds-muted">
@@ -858,7 +868,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
                         .join(" · ")}
                     </div>
                   </div>
-                  <time className="self-start whitespace-nowrap text-ds-muted">
+                  <time className="self-start whitespace-nowrap text-[0.8125rem] text-ds-dim">
                     {date(r.createdAt)}
                   </time>
                 </Link>
@@ -1063,7 +1073,7 @@ function Review({
               Cancel
             </Button>
             <Button
-              variant="primary"
+              variant={choice || leaveDialog ? "secondary" : "primary"}
               disabled={busy || viewer || refused}
               onClick={() => confirmChoice("decline")}
             >
@@ -1101,7 +1111,9 @@ function Review({
           <>
             <Badge tone="warn">{pending ? "Waiting for approval" : "No result reported"}</Badge>
             {a.status === "outcome_unknown" && (
-              <p>Check with the provider before recording the result.</p>
+              <p className="text-[0.8125rem] text-ds-muted">
+                Check with the provider before recording the result.
+              </p>
             )}
             {object === "refund" && amount(a) && <strong>{label(a)}</strong>}
             <Details a={a} />
@@ -1124,8 +1136,8 @@ function Review({
               onValueChange={(v) => setReason(v as DeclineReasonCode)}
             />
             <p className="text-[0.8125rem] text-ds-dim">
-              Declining can reduce what the agent may do on its own, except when you choose "Not
-              now".
+              Declining can reduce what the agent may do on its own, except when you choose “Not
+              now”.
             </p>
             <label>
               What should it do next time? Optional
@@ -1157,7 +1169,11 @@ function Review({
             </label>
           </>
         )}
-        {viewer && <p>Only owners, administrators and approvers can decide or confirm results.</p>}
+        {viewer && (
+          <p className="text-[0.8125rem] text-ds-muted">
+            Only owners, administrators and approvers can decide or confirm results.
+          </p>
+        )}
         {pauseConflict && warning}
         {paused && pending && !(pauseConflict && warning) && (
           <Notice>
@@ -1168,7 +1184,7 @@ function Review({
           <Notice
             action={
               <button
-                className="basis-full text-right text-ds-foreground underline"
+                className="basis-full text-right text-[0.8125rem] font-medium text-ds-muted underline"
                 onClick={() => setError("")}
               >
                 Dismiss

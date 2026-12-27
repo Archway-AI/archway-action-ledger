@@ -1810,7 +1810,11 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     await assertHumanMember(human, orgId);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       const policy = await loadActivePolicyTx(client, orgId);
-      const switches = await loadActiveSwitchesTx(client, orgId);
+      const switches = await client.query<ActiveKillSwitchRow>(
+        `SELECT id, scope, target, reason FROM al_kill_switches
+         WHERE org_id = $1 AND released_at IS NULL ORDER BY engaged_at DESC, id DESC`,
+        [orgId],
+      );
       const keys = await client.query<{
         id: string;
         name: string;
@@ -1825,7 +1829,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       );
       return {
         policy,
-        activeSwitches: switches,
+        activeSwitches: switches.rows,
         apiKeys: keys.rows.map((k) => ({
           id: k.id,
           name: k.name,

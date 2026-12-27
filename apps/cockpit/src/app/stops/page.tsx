@@ -4,7 +4,17 @@ import { TableName } from "../../components/table-name";
 import Link from "next/link";
 import { withOrgParam } from "../../lib/org-selection";
 import { useState } from "react";
-import { DataTable, Input, Button, Badge, Card, CardContent, Disclosure } from "@archwayai/ui/ui";
+import {
+  DataTable,
+  Input,
+  Button,
+  Badge,
+  Card,
+  CardHeader,
+  CardTitle,
+  CardContent,
+  Disclosure,
+} from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
 
 import {
@@ -47,24 +57,34 @@ export default function StopsPage() {
     <div className="stack" data-unsaved={!!(reason || agentReason)}>
       {leaveDialog}
       <Success message={message} />
-      {!can && <p>Only owners and administrators can change stops.</p>}
+      {!can && (
+        <p className="text-[0.8125rem] text-ds-dim">
+          Only owners and administrators can change stops.
+        </p>
+      )}
       {!stops.length && <Badge tone="ok">No stops are on. Agents run as their rules allow.</Badge>}
       {globalStop && (
         <div
           role="alert"
-          className="pause-notice flex flex-col items-start gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:rounded-lg md:border md:border-ds-edge md:p-3"
+          className="pause-notice flex flex-col items-start gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:rounded-lg md:border md:border-ds-edge md:bg-ds-rail md:px-4 md:py-3"
         >
           <TriangleAlert size={16} aria-hidden className="hidden md:block text-ds-warning" />
-          <span className="flex-1">
-            <strong className="hidden md:inline">All agents are paused.</strong>
+          <span className="flex-1 text-[0.8125rem] text-ds-muted">
+            <strong className="hidden md:inline text-sm text-ds-foreground">
+              All agents are paused.
+            </strong>
             <span className="block mb-2 md:hidden">
               <Badge tone="warn">All agents are paused.</Badge>
             </span>{" "}
-            {globalStop.reason}
+            “{globalStop.reason}”
           </span>
           {reason && <span>Draft reason · {reason}</span>}
           {can && (
-            <Button variant="primary" disabled={busy} onClick={() => setChoice(globalStop)}>
+            <Button
+              variant={choice || agent ? "secondary" : "primary"}
+              disabled={busy}
+              onClick={() => setChoice(globalStop)}
+            >
               Resume agents
             </Button>
           )}
@@ -72,13 +92,13 @@ export default function StopsPage() {
       )}
       {!globalStop && can && (
         <Card>
-          <CardContent className="stack max-md:p-4">
-            <h2 className="max-md:-mx-4 max-md:px-4 max-md:pb-3 max-md:border-b max-md:border-ds-line">
-              Pause all agents
-            </h2>
-            <p>{pauseEffect}</p>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="grid gap-1 w-full max-w-md">
+          <CardHeader>
+            <CardTitle>Pause all agents</CardTitle>
+          </CardHeader>
+          <CardContent className="stack gap-3!">
+            <p className="max-w-[44rem] leading-5">{pauseEffect}</p>
+            <div className="grid gap-2 md:grid-cols-[minmax(0,27.5rem)_auto] md:items-center md:justify-start">
+              <label className="field-label grid gap-1.5">
                 Reason
                 <Input
                   maxLength={500}
@@ -86,10 +106,11 @@ export default function StopsPage() {
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                 />
-                <small>Up to 500 characters</small>
+                <small>Up to 500 characters.</small>
               </label>
               <Button
-                variant="primary"
+                className="justify-self-start"
+                variant={choice || agent ? "secondary" : "primary"}
                 disabled={busy || !reason.trim()}
                 onClick={() => {
                   setError("");
@@ -102,46 +123,49 @@ export default function StopsPage() {
           </CardContent>
         </Card>
       )}
-      <h2>Each agent</h2>
-      <DataTable
-        label="Known agents"
-        rows={agents}
-        rowId={(id) => id}
-        columns={[
-          {
-            id: "agent",
-            label: "Agent",
-            phone: "primary",
-            cell: (id) => <TableName>{display(id)}</TableName>,
-            detail: (id) => (display(id) !== id ? <TableName>{id}</TableName> : null),
-          },
-          {
-            id: "state",
-            label: "State",
-            phone: "state",
-            cell: (id) => (paused(id) ? <Badge tone="warn">Paused</Badge> : "-"),
-          },
-        ]}
-        rowActions={
-          can
-            ? (id) =>
-                paused(id) ? null : (
-                  <Button
-                    disabled={busy || id.length > 256}
-                    onClick={() => {
-                      setAgent(id);
-                      setError("");
-                    }}
-                  >
-                    Pause
-                  </Button>
-                )
-            : undefined
-        }
-      />
-      <small>
-        Agents from keys, loaded requests and active stops. Action-specific stops still apply.
-      </small>
+      <div className="grid gap-2">
+        <h2 className="text-[0.9375rem] font-semibold!">Each agent</h2>
+        <small>
+          Agents from keys, loaded requests and active stops. Action-specific stops still apply.
+        </small>
+        <DataTable
+          label="Known agents"
+          rows={agents}
+          rowId={(id) => id}
+          columns={[
+            {
+              id: "agent",
+              label: "Agent",
+              width: "var(--agent-column, auto)",
+              phone: "primary",
+              cell: (id) => <TableName>{display(id)}</TableName>,
+              detail: (id) => (display(id) !== id ? <TableName>{id}</TableName> : null),
+            },
+            {
+              id: "state",
+              label: "State",
+              phone: "state",
+              cell: (id) => (paused(id) ? <Badge tone="warn">Paused</Badge> : "-"),
+            },
+          ]}
+          rowActions={
+            can
+              ? (id) =>
+                  paused(id) ? null : (
+                    <Button
+                      disabled={busy || id.length > 256}
+                      onClick={() => {
+                        setAgent(id);
+                        setError("");
+                      }}
+                    >
+                      Pause
+                    </Button>
+                  )
+              : undefined
+          }
+        />
+      </div>
       {stops.length > 0 && (
         <>
           <h2>Active stops</h2>
@@ -153,12 +177,16 @@ export default function StopsPage() {
               {
                 id: "scope",
                 label: "Paused",
-                cell: (s) =>
-                  s.scope === "org"
-                    ? "All agents"
-                    : s.scope === "action" && s.target
-                      ? words(s.target)
-                      : targetName(s),
+                width: "24%",
+                cell: (s) => (
+                  <span className="max-sm:font-medium">
+                    {s.scope === "org"
+                      ? "All agents"
+                      : s.scope === "action" && s.target
+                        ? words(s.target)
+                        : targetName(s)}
+                  </span>
+                ),
               },
               { id: "why", label: "Reason", cell: (s) => s.reason },
             ]}
@@ -174,7 +202,7 @@ export default function StopsPage() {
           />
         </>
       )}
-      <Link className="underline justify-self-start" href={keys}>
+      <Link className="underline justify-self-start text-[0.8125rem] text-ds-muted" href={keys}>
         Agents and keys
       </Link>
 
@@ -211,7 +239,7 @@ export default function StopsPage() {
           )}
           {paused(agent) && <span role="alert">Already paused. </span>}
           {org.name} · Only {agent} will be paused. {pauseEffect}
-          <label className="grid gap-1 mt-3">
+          <label className="field-label grid gap-1.5 mt-3">
             Reason
             <Input
               maxLength={500}

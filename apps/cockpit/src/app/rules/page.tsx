@@ -89,7 +89,11 @@ export default function RulesPage() {
       )}
       <Success message={message} />
 
-      {!can && <p>Only owners and administrators can change rules.</p>}
+      {!can && (
+        <p className="text-[0.8125rem] text-ds-muted">
+          Only owners and administrators can change rules.
+        </p>
+      )}
       {stale && (
         <Notice
           action={
@@ -126,7 +130,7 @@ export default function RulesPage() {
           {
             id: "action",
             label: "Action",
-            cell: (r) => ruleLabel(r.action),
+            cell: (r) => <span className="font-medium">{ruleLabel(r.action)}</span>,
             detail: (r) => (
               <small>
                 {r.action}
@@ -138,7 +142,11 @@ export default function RulesPage() {
           {
             id: "mode",
             label: "Rule",
-            cell: (r) => ruleModes[r.mode] ?? r.mode,
+            cell: (r) => (
+              <span className="max-sm:text-[0.8125rem] max-sm:text-ds-muted">
+                {ruleModes[r.mode] ?? r.mode}
+              </span>
+            ),
             phone: "value",
           },
           {
@@ -158,10 +166,10 @@ export default function RulesPage() {
       <small>The closest rule wins. Ties use the stricter rule.</small>
       <Disclosure summary="For developers" openOnError>
         <div className="stack mt-4">
-          <p>
+          <p className="text-[0.8125rem] text-ds-muted">
             Exact matches take priority over the longest matching prefix, then the catch-all rule.
           </p>
-          <p>
+          <p className="text-[0.8125rem] text-ds-muted">
             Unmatched requests, critical risk and requests that ask for a person always wait for
             approval. Spending limits need a reported amount. Automatic approval of a positive
             amount requires both limits.
@@ -187,8 +195,16 @@ export default function RulesPage() {
               }
             />
           </label>
-          {error && <p role="alert">{error}</p>}
-          {!can && <p>These rules are read-only for your role.</p>}
+          {error && (
+            <p role="alert" className="text-[0.8125rem]">
+              {error}
+            </p>
+          )}
+          {!can && (
+            <p className="text-[0.8125rem] text-ds-muted">
+              These rules are read-only for your role.
+            </p>
+          )}
         </div>
       </Disclosure>
     </div>

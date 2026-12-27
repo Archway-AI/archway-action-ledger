@@ -102,7 +102,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
             />
           </div>
           {error ? (
-            <p role="alert" className="text-xs text-ds-danger">
+            <p role="alert" className="text-[0.8125rem] text-ds-danger">
               {error}
             </p>
           ) : null}
