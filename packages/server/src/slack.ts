@@ -28,16 +28,25 @@ const SlackButtonRefSchema = z.object({
 });
 
 /** Escapes agent- or user-controlled text so untrusted strings cannot inject Slack mrkdwn links/mentions. */
-export function escapeSlackMrkdwn(raw: string): string {
+function escapeSlackText(raw: string): string {
   return raw
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll("`", "'")
+    .replaceAll(/[\r\n]/g, " ")
+    .slice(0, 300);
+}
+
+function slackCode(value: string) {
+  return "`" + escapeSlackText(value) + "`";
+}
+
+export function escapeSlackMrkdwn(raw: string): string {
+  return escapeSlackText(raw)
     .replaceAll("*", "\\*")
     .replaceAll("_", "\\_")
     .replaceAll("~", "\\~")
-    .replaceAll(/\r?\n/g, " ")
     .slice(0, 300);
 }
 
@@ -75,18 +84,42 @@ export function verifySlackSignature(params: {
   return { ok: true };
 }
 
+const currencies = new Set(Intl.supportedValuesOf("currency"));
+
+function actionName(key: string) {
+  return key
+    .replace(/[\r\n._-]+/g, " ")
+    .trim()
+    .replace(/^./, (letter) => letter.toUpperCase());
+}
+
 export function buildApprovalBlocks(action: ActionView) {
   const payloadRef = JSON.stringify({
     orgId: action.orgId,
     actionId: action.id,
     payloadSha256: action.payloadSha256,
   });
-  const amountLine =
-    action.amountCents !== null && action.currency
-      ? ` · ${(action.amountCents / 100).toFixed(2)} ${action.currency}`
-      : "";
+  let amountLine = "";
+  if (action.amountCents !== null) {
+    const digits =
+      action.currency && currencies.has(action.currency)
+        ? new Intl.NumberFormat("en-US", {
+            style: "currency",
+            currency: action.currency,
+          }).resolvedOptions().maximumFractionDigits
+        : undefined;
+    amountLine =
+      digits === undefined
+        ? ` · ${action.amountCents}${action.currency ? " " + action.currency.replace(/[\r\n]/g, " ").slice(0, 32) : ""} in the smallest unit${action.currency ? "" : ", currency not set"}`
+        : action.currency === "USD"
+          ? " · " +
+            new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
+              action.amountCents / 100,
+            )
+          : ` · ${(action.amountCents / 10 ** digits).toFixed(digits)} ${action.currency}`;
+  }
 
-  const safeAction = escapeSlackMrkdwn(action.action);
+  const title = "Approval needed · " + actionName(action.action);
   const safeSummary = escapeSlackMrkdwn(action.summary ?? action.action);
   const safeTarget = escapeSlackMrkdwn(action.target);
   const safeAgent = escapeSlackMrkdwn(action.agentName ?? action.agentId);
@@ -94,13 +127,13 @@ export function buildApprovalBlocks(action: ActionView) {
   return [
     {
       type: "header",
-      text: { type: "plain_text", text: `Approval needed: ${action.action.slice(0, 120)}` },
+      text: { type: "plain_text", text: title.slice(0, 150) },
     },
     {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${safeSummary}*\nTarget: \`${safeTarget}\` · Risk: \`${action.risk}\`${amountLine}\nAgent: \`${safeAgent}\` · Action: \`${safeAction}\` · <${action.approvalUrl}|View details →>`,
+        text: `${safeSummary}${escapeSlackMrkdwn(amountLine)}\n${slackCode(action.action)} · ${safeTarget} · ${action.risk} risk\nAsked by ${safeAgent}\n<${action.approvalUrl}|View details →>`,
       },
     },
     {
@@ -116,7 +149,6 @@ export function buildApprovalBlocks(action: ActionView) {
         {
           type: "button",
           action_id: "archway_decline",
-          style: "danger",
           text: { type: "plain_text", text: "Decline" },
           value: payloadRef,
         },
@@ -125,6 +157,14 @@ export function buildApprovalBlocks(action: ActionView) {
   ];
 }
 
+const declineLabels: Record<DeclineReasonCode, string> = {
+  missing_business_rule: "A rule is missing",
+  wrong_judgment: "Wrong choice",
+  wrong_tone_or_creative: "Wrong tone",
+  bad_or_stale_data: "Out of date data",
+  timing_only: "Not now",
+};
+
 export function buildFrozenBlocks(params: {
   action: ActionView;
   verdict: "approve" | "decline";
@@ -132,15 +172,16 @@ export function buildFrozenBlocks(params: {
   declineReason?: string | null;
 }) {
   const verb = params.verdict === "approve" ? "Approved" : "Declined";
+  const reason = DECLINE_REASON_CODES.find((code) => code === params.declineReason);
   const reasonLine = params.declineReason
-    ? ` (reason: \`${escapeSlackMrkdwn(params.declineReason)}\`)`
+    ? `\nReason: \`${escapeSlackMrkdwn(reason ? declineLabels[reason] : params.declineReason)}\``
     : "";
   return [
     {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*${verb}:* \`${escapeSlackMrkdwn(params.action.action)}\` on \`${escapeSlackMrkdwn(params.action.target)}\`${reasonLine}\nDecided by *${escapeSlackMrkdwn(params.approverLabel)}* · <${params.action.approvalUrl}|Inspect receipt →>`,
+        text: `*${verb}* · ${slackCode(params.action.action)} on ${slackCode(params.action.target)}${reasonLine}\nDecided by *${escapeSlackMrkdwn(params.approverLabel)}*\n<${params.action.approvalUrl}|Inspect receipt →>`,
       },
     },
   ];

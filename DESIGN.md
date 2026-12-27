@@ -1,37 +1,46 @@
 # Action Ledger design
 
-This app follows the [Archway app design guide](https://github.com/Archway-AI/archway-ui/blob/main/DESIGN.md). Read that first. This file holds only what is true for Action Ledger.
+Action Ledger follows the shared [Archway app design guide](https://github.com/Archway-AI/archway-ui/blob/main/DESIGN.md).
 
-## Today, 22 December 2026
+## Today, 27 December 2026
 
-- Every page is in the shared frame, with `console="none"`. It has no Archway button to other apps, because there is no sign-in from Console yet.
-- A person in several organizations picks one above the page. The frame can only offer that with an answer from Console.
-- The menu shows no number beside Approvals yet.
-- People sign in with an email and password or with Google. There is no sign-in from Console.
-- A person without an organization sees ordinary empty pages, without a next step.
-- The button on a request says "Approve".
-- Nothing here reports requests to Console yet.
+The cockpit uses the standalone frame. Its email and optional social sign-in establish a human session. The API supports Console bearer authentication, but the cockpit has no Console sign-in or frame provider. Organization membership comes from the session. Use the account menu to switch memberships. The app has no global store selector.
+
+The Approvals count covers the distinct requests loaded for approval and unknown results. Alerts have a separate count. Search and Filter narrow only the loaded pending rows. The app reports no attention items to Console. Approval grants the calling agent permission to run the specific action once. An unknown result stays unresolved until a person checks it.
 
 ## Where it is in the code
 
-| Part                     | Path                                            |
-| ------------------------ | ----------------------------------------------- |
-| Frame                    | `apps/cockpit/src/components/cockpit-frame.tsx` |
-| Where it wraps the pages | `apps/cockpit/src/app/layout.tsx`               |
-| Requests                 | `apps/cockpit/src/app/requests/page.tsx`        |
+- `apps/cockpit/src/components/cockpit-frame.tsx` owns navigation, account, organization and pause notices.
+- `apps/cockpit/src/components/search.ts` searches records from the existing list endpoints.
+- `apps/cockpit/src/app/requests/page.tsx` owns decisions and reconciliation.
+- The rules, stops and agents routes share the organization controls response. The original controls route forwards query parameters to the stops page. The keys fragment opens Agents and keys. Known agents come from keys, loaded requests and active stops. A targeted pause uses the exact agent ID.
+- Settings links to approval roles and the existing receipt and feedback exports. A single receipt download contains only that event. Use the complete export to check the chain.
+
+## When Console provides a frame
+
+Only show stores named by the request. Report a request to Console only when no other app owns it. Keep standalone sign-in available.
+
+## Run locally
+
+Run `pnpm --filter ./apps/cockpit dev` and open port 4101.
 
 ## The design for this app
 
-What the shared design asks of this app and not of every app. It is not a list of what exists. That is under Today.
-
-- A store is optional.
-- An approval shows the exact change, the reason, and any message that goes out with it. The button names everything it does, not only "Approve".
-- It reports a request to Console only when the request belongs to no Archway app. Otherwise the app that owns the work reports it.
 - An outcome that could not be confirmed is shown as unknown, never as done or failed.
-- It also runs without Console. Then it passes `console="none"` and keeps its own sign-in.
+- The button names everything it does.
 
-## Look at it
+Change this file in the same pull request when the design changes.
 
-`pnpm --filter ./apps/cockpit dev`, then open port 4101.
+## Reviewing a list
 
-Change this file in the same pull request as the screens.
+Filter opens a menu beside Search. Remove the selected filter to see all loaded rows again. Long names show their full text on hover or focus. Review next is the primary queue action. Decline uses the primary button once the reason form is open and keeps a separate confirmation. Escape in search leaves the panel open. Elsewhere in the list it checks the panel for unsaved changes.
+
+A failed receipt check names the sequence in both views and marks the affected row. A new key shows its effective agent even with the technical fields closed. The organization pause has its own Resume agents action. Other active stops remain individually visible below the roster.
+
+Full approval queues preview four requests, one alert and one unknown result. Show more reveals the remaining loaded rows in each group. Search still checks all loaded pending requests. On a phone, request and receipt details keep the shared menu above Back.
+
+Activity groups share one heading row. Phones show authorization filters above Search. Larger screens keep them under More. Rows show the newest loaded feedback signal and reason before the row action. Notes stay in Your view. Review opens the feedback panel, where How and previous feedback remain visible. Completed rows link to a matching completion event in the latest 200 receipts or the open action. Decided requests show Checked only when the latest event matches a verified receipt. Active stops includes the organization stop even when it is the only one.
+
+Activity places each group heading above a separate card. Working and Done describe executing and successful actions. Paired panel buttons sit together at the right. Capped lists keep counts inside their cards. Receipt paging errors appear above the list with Try again. On phones, a pause shows its reason and Resume agents below its status.
+
+On phones, Create a key and Your view keep the shared bar above Back. The key form keeps its draft guard and opens the one-time key in a dialog after creation. Activity uses the same headings during loading as it does for results. Empty verified ledgers keep the checked count and omit the paging line.

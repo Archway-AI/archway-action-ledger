@@ -6,6 +6,12 @@ import type {
 } from "./api";
 import { humanizePolicyReason } from "./impact-preview";
 
+export const ruleModes = {
+  auto: "Allow within limits",
+  deny: "Not allowed",
+  require_approval: "Ask a person",
+};
+
 export type BadgeTone = "ok" | "neutral" | "warn" | "err";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -36,11 +42,11 @@ const RISK_LABELS: Record<CockpitAction["risk"], string> = {
 const REASON_LABELS: Record<string, string> = {
   great_judgment: "Good judgment",
   outcome_confirmed: "Outcome confirmed",
-  missing_business_rule: "Missing rule",
-  wrong_judgment: "Wrong call",
+  missing_business_rule: "A rule is missing",
+  wrong_judgment: "Wrong choice",
   wrong_tone_or_creative: "Wrong tone",
-  bad_or_stale_data: "Stale data",
-  timing_only: "Wrong timing",
+  bad_or_stale_data: "Out of date data",
+  timing_only: "Not now",
   policy_violation: "Policy alert",
 };
 
@@ -83,12 +89,42 @@ function sentenceCase(raw: string): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
+const PROVIDERS = new Set([
+  "claude",
+  "cli",
+  "commerce",
+  "gorgias",
+  "klaviyo",
+  "shopify",
+  "stripe",
+  "zendesk",
+]);
+
+/** "refund" for both "refund" and "shopify.refund.create". Only a known provider is left out, never another word. */
+export function actionObject(action: string): string {
+  const parts = action.split(".").filter(Boolean);
+  const named = parts.length > 1 && PROVIDERS.has(parts[0]!) ? parts.slice(1) : parts;
+  if (named.length > 1 && named.at(-1) === "create") named.pop();
+  return sentenceCase(named.join(" ")).toLowerCase() || "request";
+}
+
 export function humanizeStatus(status: string): string {
   if (Object.hasOwn(STATUS_LABELS, status)) return STATUS_LABELS[status]!;
   return sentenceCase(status) || "Unknown";
 }
 
-export function statusBadgeTone(status: string): BadgeTone {
+export function actionStatus(a: CockpitAction) {
+  if (a.status === "denied") {
+    if (a.policyReason === "policy_rule_denied" || a.policyReason.startsWith("kill_switch_active:"))
+      return "denied";
+    // Cap violations may be either a hard block or an escalation declined by a person.
+    if (a.policyReason === "exceeds_max_amount_cap" || a.policyReason === "exceeds_daily_spend_cap")
+      return "not_allowed";
+    return "declined";
+  }
+  return a.status;
+}
+export function statusBadgeTone(status: string): BadgeTone | "idle" {
   if (
     status === "succeeded" ||
     status === "approved" ||
@@ -97,11 +133,17 @@ export function statusBadgeTone(status: string): BadgeTone {
   ) {
     return "ok";
   }
-  if (status === "failed" || status === "denied" || status === "negative") return "err";
+  if (
+    status === "not_allowed" ||
+    status === "failed" ||
+    status === "denied" ||
+    status === "negative"
+  )
+    return "err";
   if (status === "outcome_unknown" || status === "pending_approval" || status === "declined") {
     return "warn";
   }
-  return "neutral";
+  return "idle";
 }
 
 export function humanizeRisk(risk: CockpitAction["risk"]): string {
@@ -165,6 +207,8 @@ export function humanizeReceiptDetails(verb: string, body: Record<string, unknow
     !(verb === "action.recorded" && policyReason === "unmanaged_action_observed")
   ) {
     const label = humanizePolicyReason(policyReason);
+    if (decision === "require_approval" && policyReason === "policy_requires_approval")
+      details.pop();
     if (!details.includes(label)) details.push(label);
   }
   const declineReason = body["declineReason"];
@@ -229,7 +273,7 @@ export function formatSentence(text: string): string {
 
 export function formatShortTimestamp(iso: string): string {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+  if (!iso || Number.isNaN(date.getTime())) return "Not supplied";
   const now = new Date();
   const sameDay =
     date.getFullYear() === now.getFullYear() &&
@@ -244,4 +288,31 @@ export function formatShortTimestamp(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+const reasons: Record<string, string> = {
+  body_digest_mismatch: "The contents do not match the recorded digest.",
+
+  seq_gap: "The receipt sequence has a gap.",
+  org_mismatch: "The organization does not match.",
+  canonicalization_error: "The receipt could not be read in standard form.",
+};
+export function receiptProblem(e: { seq: number; reason: string }) {
+  const reason = e.reason.split(":")[0]!;
+  const message =
+    reason === "prev_hash_mismatch"
+      ? "does not match the one before it."
+      : reason === "hash_mismatch" || reason === "envelope_hash_mismatch"
+        ? "does not match its recorded hash."
+        : "failed verification.";
+  return {
+    seq: e.seq,
+    title: `Receipt ${e.seq} ${message}`,
+    detail:
+      reason === "prev_hash_mismatch" ||
+      reason === "hash_mismatch" ||
+      reason === "envelope_hash_mismatch"
+        ? ""
+        : (reasons[reason] ?? e.reason.replaceAll("_", " ")),
+  };
 }

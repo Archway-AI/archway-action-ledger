@@ -131,6 +131,8 @@ export interface ControlsResponse {
       action: string;
       mode: "auto" | "require_approval" | "deny";
       maxAmountCents?: number;
+      minRisk?: CockpitAction["risk"];
+      hardDenyOverCap?: boolean;
       dailyCapCents?: number;
       description?: string;
     }>;
@@ -169,6 +171,32 @@ export interface BriefResponse {
   }>;
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly currentStatus?: string;
+  constructor(status: number, code: string, message: string, currentStatus?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.currentStatus = currentStatus;
+  }
+}
+class ConnectionError extends Error {}
+
+export function failure(e: unknown, task: string) {
+  if (e instanceof ApiError && e.status === 404)
+    return "Could not " + task + ". Check the address and organization, then retry.";
+  if (e instanceof ApiError && e.status === 403)
+    return (
+      "You do not have access to " + task + ". Check your organization or ask an administrator."
+    );
+  if (e instanceof ApiError && e.message && !/^HTTP |^Error:/.test(e.message)) return e.message;
+  if (e instanceof ConnectionError)
+    return "Could not " + task + ". Check your connection and try again.";
+  return "Action Ledger could not answer.";
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.body) headers["content-type"] = "application/json";
@@ -177,10 +205,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     credentials: "include",
     headers,
+  }).catch(() => {
+    throw new ConnectionError();
   });
-  const data = (await res.json()) as T & { message?: string };
-  if (!res.ok) throw new Error(data?.message ?? `HTTP ${res.status}`);
-  return data;
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(res.status, body?.code ?? "", body?.message ?? "", body?.details?.status);
+  }
+  return res.json() as Promise<T>;
 }
 
 export const cockpitApi = {
@@ -288,7 +320,13 @@ export const cockpitApi = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<{
       receipts: CockpitReceipt[];
-      verification: { ok: boolean; count: number; headSeq: number; headHash: string };
+      verification: {
+        ok: boolean;
+        count: number;
+        headSeq: number;
+        headHash: string;
+        errors: Array<{ index: number; seq: number; reason: string }>;
+      };
     }>(`/v1/orgs/${encodeURIComponent(orgId)}/receipts${qs}`);
   },
   getControls: (orgId: string) =>

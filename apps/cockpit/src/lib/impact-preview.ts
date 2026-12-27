@@ -25,7 +25,7 @@ const INTERNAL_ID_RE =
   /\b(?:war_v1\.|al_(?:live|dev)_|(?:org|agt|act|war|rcpt|pol|sw|key|dec|usr|subj)_[A-Za-z0-9._-]{4,})/i;
 
 const POLICY_REASON_LABELS: Record<string, string> = {
-  policy_requires_approval: "Approval required by policy",
+  policy_requires_approval: "A rule asks for a person.",
   no_matching_policy_rule: "No matching policy rule",
   policy_rule_denied: "Blocked by policy rule",
   invalid_policy_mode: "Invalid policy mode",
@@ -86,7 +86,7 @@ export function formatMoney(amountMinorUnits: number, currency: string): string 
       maximumFractionDigits: fractionDigits,
     }).format(amountMinorUnits / divisor);
   } catch {
-    return `${(amountMinorUnits / 100).toFixed(2)} ${currency}`;
+    return `${amountMinorUnits} minor units (${currency})`;
   }
 }
 

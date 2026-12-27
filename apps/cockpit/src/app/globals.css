@@ -10,11 +10,380 @@ body {
   font-family: var(--ds-font-sans, system-ui, -apple-system, sans-serif);
 }
 
-[data-slot="decision-card"] > div:last-child {
-  flex-wrap: wrap;
+:root {
+  --font-instrument-sans: "Instrument Sans Variable";
+  --font-geist-mono: "Geist Mono Variable";
+}
+.stack {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.stack h2 {
+  font-weight: 600;
+}
+.stack > label {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.stack pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+[role="alert"] {
+  color: var(--ds-danger);
+  overflow-wrap: anywhere;
+}
+.narrow,
+.compact {
+  display: none;
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  .narrow {
+    display: inline;
+  }
+}
+@container aui-table (max-width:55rem) {
+  .compact {
+    display: inline;
+  }
+}
+.stack > small:not([role="alert"]) {
+  color: var(--ds-dim);
+}
+.stack [data-slot="facts"] > div {
+  padding-inline: 0;
+}
+.stack [data-slot="facts"] dt {
+  white-space: nowrap;
+}
+.stack pre,
+.stack code,
+.stack .font-mono {
+  font-family: var(--font-geist-mono), monospace;
+}
+.receipt-failure {
+  color: var(--ds-danger);
+}
+tr:has(.receipt-failure) {
+  background: color-mix(in srgb, var(--ds-danger) 7%, transparent);
+}
+table[aria-label="Unknown results"] .aui-table__actions,
+table[aria-label="Alerts"] .aui-table__actions {
+  width: 10rem;
 }
 
-.aui-mono {
-  overflow-wrap: anywhere;
-  word-break: break-word;
+/* Keep the standalone mark with its form, including on short screens. */
+.aui-lone > header {
+  justify-content: center;
+  margin-block: auto 0;
+  padding-block-end: 0;
+}
+.aui-lone > header svg {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0.5rem;
+  background: var(--ds-foreground);
+  color: var(--ds-ground);
+  border-radius: var(--ds-radius-md, 0.5rem);
+}
+.aui-lone > main {
+  margin-block-start: 0;
+}
+
+@media (min-width: 48rem) {
+  .stack.attention-only {
+    gap: 0.5rem;
+  }
+  .attention-only .attention-notice {
+    min-height: 2.25rem;
+    padding-block: 0;
+  }
+}
+
+.pause-notice[role="alert"] {
+  color: var(--ds-foreground);
+}
+
+[data-slot="dialog-overlay"] {
+  backdrop-filter: none;
+}
+
+/* Leave the receipt columns intact beside a desktop detail panel. */
+@media (min-width: 80rem) {
+  [data-slot="data-table"][data-wide]:has(table[aria-label="Receipts"]) {
+    --aui-table-wide: 0;
+  }
+  table[aria-label="Receipts"] .compact {
+    display: none;
+  }
+}
+
+input[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  border-color: var(--ds-danger);
+  outline-color: var(--ds-danger);
+  outline-offset: -2px;
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  table[aria-label="Current rules"] [data-phone="secondary"] {
+    grid-column: 2/-1;
+  }
+  table[aria-label="Current rules"] [data-phone="state"] {
+    grid-area: 3 / 2 / auto / -1;
+    text-align: left;
+    margin: 0;
+  }
+  table[aria-label="Requests"] thead tr {
+    justify-content: space-between;
+    padding-block: 0.625rem;
+  }
+  table[aria-label="Requests"] thead th:is(:first-child, :last-child) {
+    display: block;
+    position: static;
+    clip-path: none;
+    width: auto;
+    height: auto;
+  }
+}
+.result-choices button {
+  padding-inline: 0.375rem;
+  font-size: 0.8125rem;
+  white-space: normal;
+  min-height: 2.25rem;
+}
+@media (max-width: 22rem) {
+  .result-choices {
+    flex-direction: column;
+  }
+}
+
+@container aui-table (width < calc(28.75rem - 2px)) {
+  :is(
+      table[aria-label="Alerts"],
+      table[aria-label="Unknown results"],
+      table[aria-label="Other outcomes"]
+    )
+    tr:has([data-phone="secondary"])
+    .aui-table__detail {
+    display: block;
+  }
+}
+
+.activity-groups .activity-heading :is(th, td) {
+  color: inherit;
+  font-size: 0.875rem;
+  border-block-start: 1px solid var(--ds-line);
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  .activity-groups .aui-table .activity-heading {
+    display: block;
+    min-height: 0;
+    padding-block: 0.375rem;
+  }
+  .activity-groups .activity-heading :is(th, td) {
+    display: block;
+    border: 0;
+    padding: 0;
+    height: auto;
+  }
+  .activity-groups .aui-table tr .aui-table__detail {
+    display: block;
+  }
+}
+.activity-feedback {
+  display: block;
+  font-size: 0.8125rem;
+}
+.activity-feedback > span {
+  display: inline-block;
+  white-space: pre;
+}
+@container aui-table (28.625rem <= width <= 55rem) {
+  .activity-groups .aui-table thead th:nth-child(4) {
+    width: 7rem;
+  }
+  .activity-groups .aui-table thead th:nth-child(5) {
+    width: 4.25rem;
+  }
+  .activity-groups .aui-table thead th:nth-child(2) {
+    width: auto !important;
+  }
+}
+@container aui-table (44rem <= width < 64rem) {
+  .activity-groups .aui-table:has(.activity-feedback) thead th:last-child,
+  .activity-groups .aui-table:has(.activity-feedback) .aui-table__actions {
+    width: 8.5rem;
+  }
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  .activity-groups [data-phone="actions"]:has(.activity-feedback) {
+    grid-area: auto / 1 / auto / -1;
+    margin: 0.25rem 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 1rem;
+  }
+}
+@container aui-table (min-width: 64rem) {
+  .activity-groups .aui-table:has(.activity-feedback) thead th:nth-child(5) {
+    width: 5rem;
+  }
+  .activity-groups .aui-table:has(.activity-feedback) .aui-table__actions {
+    width: 16.5rem;
+  }
+  .activity-feedback {
+    display: inline;
+    margin-inline-end: 1rem;
+  }
+}
+.stack.feedback-form {
+  gap: 0.5rem;
+}
+.feedback-form [data-slot="filter-chips"] button {
+  border: 1px solid var(--ds-line);
+  padding-inline: 0.625rem;
+}
+.feedback-form [data-slot="filter-chips"] button[aria-pressed="true"] {
+  border-color: var(--ds-foreground);
+}
+
+.aui-frame__main:has(.phone-record) .aui-frame__heading,
+.stack:has(> .phone-record) > :not(.phone-record) {
+  display: none;
+}
+.phone-record {
+  display: flex;
+  flex-direction: column;
+  margin-inline: -1rem;
+  min-height: calc(100dvh - var(--aui-frame-bar-now) - 1rem);
+}
+.phone-record .aui-side-panel__heading button svg {
+  display: block;
+}
+.phone-record .aui-side-panel__footer {
+  background: var(--ds-card);
+}
+
+@container aui-table (min-width: 40rem) {
+  .activity-groups .aui-table [data-compact-hidden] {
+    display: table-cell;
+  }
+  .activity-groups .compact {
+    display: none;
+  }
+  .activity-groups .aui-table tbody tr:not(.activity-heading) td {
+    height: 3.625rem;
+  }
+  .activity-groups .aui-table__actions {
+    width: 5.5rem;
+  }
+  .activity-groups .aui-table thead th:nth-child(4) {
+    width: 7rem;
+  }
+  .activity-groups .aui-table thead th:nth-child(5) {
+    width: 11%;
+  }
+}
+
+.aui-side-panel__footer:has(> button + button) {
+  justify-content: flex-end;
+}
+
+[data-slot="data-table"]:has(+ .table-count) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+[data-slot="data-table"] + .table-count {
+  margin-top: -1rem;
+  padding-block: 0.5rem;
+  background: var(--ds-card);
+  border: 1px solid var(--ds-line);
+  border-top: 0;
+  border-radius: 0 0 var(--ds-radius-md) var(--ds-radius-md);
+}
+
+[data-slot="data-table"].activity-groups {
+  border: 0;
+  background: transparent;
+}
+.activity-groups thead th {
+  border-bottom: 1px solid var(--ds-line);
+}
+.activity-groups .activity-heading th {
+  border: 0;
+  padding: 0.75rem 0 0.5rem;
+}
+.activity-groups tbody {
+  background: var(--ds-card);
+}
+.activity-groups .activity-heading:has(th) {
+  background: var(--ds-ground);
+}
+.activity-groups tbody tr:nth-child(2) {
+  --top-radius: var(--ds-radius-md);
+}
+.activity-groups tbody tr:last-child {
+  --bottom-radius: var(--ds-radius-md);
+}
+.activity-groups tbody tr:nth-child(2) td {
+  border-top: 0;
+}
+.activity-groups tbody td:first-child::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: solid var(--ds-line);
+  border-width: 0 1px;
+  border-radius: var(--top-radius, 0) var(--top-radius, 0) var(--bottom-radius, 0)
+    var(--bottom-radius, 0);
+}
+.activity-groups tbody tr:nth-child(2) td:first-child::after {
+  border-top-width: 1px;
+}
+.activity-groups tbody tr:last-child td:first-child::after {
+  border-bottom-width: 1px;
+}
+@media (width < 48rem) {
+  [data-slot="data-table"]:has(
+    table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+  ) {
+    border: 0;
+  }
+  .aui-table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+    tbody
+    tr {
+    padding-inline: 0;
+  }
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  .activity-groups .aui-table tbody tr:is(:first-child, :nth-child(2)) {
+    border-top: 0;
+  }
+  .activity-groups .aui-table tr.activity-heading:has(th) {
+    padding: 0.875rem 0 0.5rem;
+  }
+  .activity-groups .aui-table .activity-heading th {
+    padding: 0;
+  }
+  table[aria-label="API keys"] [data-phone="state"] {
+    grid-area: 1 / 3 / auto / -1;
+  }
+  table[aria-label="API keys"] [data-phone="actions"] {
+    grid-area: 2 / 3 / auto / -1;
+    justify-self: end;
+  }
+  table[aria-label="Known agents"] [data-phone="state"] {
+    grid-row: 1 / 3;
+  }
+  table[aria-label="Known agents"] [data-phone="actions"]:empty {
+    display: none;
+  }
 }

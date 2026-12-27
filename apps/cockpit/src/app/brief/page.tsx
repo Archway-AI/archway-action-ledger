@@ -1,19 +1,22 @@
 "use client";
-
-import { useCallback, useEffect, useState } from "react";
-import { AutonomyLadderBadge, ExecutiveAwarenessList } from "@archwayai/ui/decision";
-import { Badge, Card, CardContent } from "@archwayai/ui/ui";
+import { TableName } from "../../components/table-name";
+import { downloadFeedback } from "../../lib/exports";
+import { useCallback } from "react";
+import { PageActions } from "@archwayai/ui/frame";
+import { Clock, TriangleAlert } from "lucide-react";
+import { EmptyState, DataTable, Badge, MetricStrip, Button } from "@archwayai/ui/ui";
+import Link from "next/link";
 import { cockpitApi, type BriefResponse } from "../../lib/api";
-import { formatShortTimestamp, humanizeReasonCode, humanizeStatus } from "../../lib/format";
+import { humanizeReasonCode, humanizeStatus } from "../../lib/format";
 import {
-  ORG_CHANGE_EVENT,
-  readStoredOrgId,
-  readUrlOrgParam,
-  resolveSelectedOrgId,
-  withOrgParam,
-  writeStoredOrgId,
-} from "../../lib/org-selection";
-
+  agentLabel,
+  date,
+  words,
+  useWorkspace,
+  useResource,
+  Load,
+} from "../../components/workspace";
+import { withOrgParam } from "../../lib/org-selection";
 function formatDecisionSummary(d: BriefResponse["notableDecisions"][number]): string {
   const verdict =
     d.verdict === "approve"
@@ -21,165 +24,176 @@ function formatDecisionSummary(d: BriefResponse["notableDecisions"][number]): st
       : d.verdict === "decline"
         ? "Declined"
         : humanizeStatus(d.verdict);
-  const reason = d.declineReason ? `, ${humanizeReasonCode(d.declineReason).toLowerCase()}` : "";
-  return `${verdict} ${d.action} on ${d.target}${reason}`;
+  const reason = d.declineReason ? `, ${humanizeReasonCode(d.declineReason)}` : "";
+  return `${verdict.toLowerCase()} “${words(d.action)} on ${d.target}”${reason}`;
 }
-
+const rung = {
+  shadow: "Observe only",
+  human_approved: "A person approves",
+  policy_autonomous_capped: "Within limits",
+  auto_demoted: "Stepped back",
+};
 export default function BriefPage() {
-  const [orgId, setOrgId] = useState<string | null>(null);
-  const [brief, setBrief] = useState<BriefResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setError(null);
-      const me = await cockpitApi.me();
-      const activeOrg = resolveSelectedOrgId(me.orgs, {
-        queryOrg: readUrlOrgParam(),
-        storedOrg: readStoredOrgId(),
-      });
-      setOrgId(activeOrg);
-      writeStoredOrgId(activeOrg);
-      if (!activeOrg) return;
-      setBrief(await cockpitApi.getBrief(activeOrg));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load brief");
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onOrgChange = () => void load();
-    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
-    window.addEventListener("popstate", onOrgChange);
-    return () => {
-      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
-      window.removeEventListener("popstate", onOrgChange);
-    };
-  }, [load]);
-
-  const rows = (brief?.notableDecisions ?? []).map((d) => ({
+  const { org } = useWorkspace();
+  const resource = useResource(useCallback(() => cockpitApi.getBrief(org.id), [org.id]));
+  const brief = resource.data;
+  const toolbar = (
+    <PageActions>
+      <Button
+        variant="secondary"
+        onClick={() => {
+          downloadFeedback(cockpitApi.feedbackExportUrl(org.id));
+        }}
+      >
+        Export feedback
+      </Button>
+    </PageActions>
+  );
+  if (!brief)
+    return resource.error ? (
+      <>
+        {toolbar}
+        <EmptyState
+          role="alert"
+          icon={<TriangleAlert />}
+          title={resource.issue === "slow" ? "Still loading" : "Could not load the Brief"}
+          description={resource.error}
+          secondaryLabel="Try again"
+          onSecondary={resource.refresh}
+        />
+      </>
+    ) : (
+      <div className="stack">
+        <MetricStrip
+          className="max-sm:grid-cols-2"
+          label="Organization totals"
+          items={["Succeeded", "Logged", "Waiting", "Policy alerts", "Good calls"].map((label) => ({
+            label,
+            value: "···",
+          }))}
+        />
+        <Load resource={resource} />
+      </div>
+    );
+  const rows = brief.notableDecisions.map((d) => ({
     id: d.id,
-    timeLabel: formatShortTimestamp(d.createdAt),
-    actorLabel: `${d.actorLabel} via ${d.channel === "slack" ? "Slack" : "Cockpit"}`,
+    timeLabel: date(d.createdAt),
+    actorLabel: /^(usr_|console:)/.test(d.actorLabel) ? "A person" : d.actorLabel,
+    channel: d.channel === "slack" ? "Slack" : "Action Ledger",
     summary: formatDecisionSummary(d),
-    inspectHref: withOrgParam("/ledger", orgId),
+    inspectHref: withOrgParam("/requests?action=" + encodeURIComponent(d.actionId), org.id),
   }));
-
-  const rollup = brief?.autonomyRollup ?? [];
-  const goodCount = brief?.feedbackCounts?.["reinforce"] ?? 0;
-  const flaggedCount = brief?.feedbackCounts?.["correct"] ?? 0;
-
   return (
-    <div className="flex flex-col gap-7" data-read-only="true">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-sm text-ds-muted">
-            Overview of agent activity, autonomy readiness, and recent decisions.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {orgId ? (
-            <a
-              href={cockpitApi.feedbackExportUrl(orgId)}
-              download="action-ledger-feedback.jsonl"
-              className="rounded-md border border-ds-line bg-ds-card px-3 py-1.5 text-xs font-medium text-ds-foreground transition-colors hover:bg-ds-subtle"
-            >
-              Export feedback JSONL
-            </a>
-          ) : null}
-        </div>
-      </div>
+    <div className="stack" data-read-only="true">
+      {toolbar}
+      <MetricStrip
+        className="max-sm:grid-cols-2"
+        label="Organization totals"
+        items={[
+          { label: "Succeeded", value: brief.counts["succeeded"] ?? 0 },
+          { label: "Logged", value: brief.counts["recorded"] ?? 0 },
+          { label: "Waiting", value: brief.counts["pending_approval"] ?? 0 },
+          { label: "Policy alerts", value: brief.policyViolations ?? "Not supplied" },
+          {
+            label: "Good calls",
+            value: brief.feedbackCounts ? (brief.feedbackCounts["reinforce"] ?? 0) : "Not supplied",
+            caption: brief.feedbackCounts
+              ? (brief.feedbackCounts["correct"] ?? 0) + " marked needs change"
+              : "",
+          },
+        ]}
+      />
+      <h2>Could an agent do more on its own?</h2>
+      {!brief.autonomyRollup ? (
+        <p>Agent reviews unavailable.</p>
+      ) : !brief.autonomyRollup.length ? (
+        <EmptyState
+          icon={<Clock />}
+          title="No agent work yet"
+          description="Reviews will appear after work is recorded."
+        />
+      ) : (
+        <DataTable
+          label="Agent reviews"
 
-      {error ? <p className="text-sm text-ds-danger">{error}</p> : null}
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        {(
-          [
-            ["Succeeded", brief?.counts["succeeded"], null],
-            ["Observed", brief?.counts["recorded"], null],
-            ["Waiting", brief?.counts["pending_approval"], null],
-            ["Policy alerts", brief?.policyViolations, null],
-            [
-              "Good calls",
-              brief ? goodCount : undefined,
-              brief && flaggedCount > 0 ? `${flaggedCount} flagged` : null,
-            ],
-          ] as const
-        ).map(([label, val, sublabel]) => (
-          <Card key={label}>
-            <CardContent className="py-4">
-              <div className="text-xs font-medium text-ds-muted">{label}</div>
-              <div className="aui-num mt-1 text-2xl font-semibold text-ds-foreground">
-                {val ?? (brief ? 0 : "-")}
+          rows={brief.autonomyRollup ?? []}
+          rowId={(r) => JSON.stringify([r.agentId, r.action])}
+          columns={[
+            { id: "work", label: "Kind of work", cell: (r) => words(r.action), phone: "primary" },
+            {
+              id: "agent",
+              label: "Agent",
+              cell: (r) => (
+                <>
+                  <TableName>{agentLabel(r, brief.autonomyRollup ?? [])}</TableName>
+                  <span className="compact">
+                    {" "}
+                    · {r.totalActions} actions · {r.reviewedCount} review signals ·{" "}
+                    {rung[r.currentRung]}
+                  </span>
+                </>
+              ),
+              phone: "secondary",
+            },
+            { id: "times", label: "Times", cell: (r) => r.totalActions },
+            { id: "reviewed", label: "Review signals", cell: (r) => r.reviewedCount },
+            {
+              id: "clean",
+              label: "Good",
+              cell: (r) => (r.cleanRatePct === null ? "-" : r.cleanRatePct + "%"),
+              phone: "value",
+            },
+            { id: "now", label: "Now", cell: (r) => rung[r.currentRung] },
+            {
+              id: "next",
+              label: "Next step",
+              phone: "state",
+              cell: (r) =>
+                r.verdict.reason === "stay" ? (
+                  "-"
+                ) : (
+                  <Badge tone={r.verdict.reason === "eligible_for_graduation" ? "idle" : "warn"}>
+                    {r.verdict.reason === "eligible_for_graduation"
+                      ? "Review for promotion"
+                      : "Check the rule"}
+                  </Badge>
+                ),
+              detail: (r) =>
+                r.verdict.nextRung !== r.currentRung ? rung[r.verdict.nextRung] : null,
+            },
+          ]}
+        />
+      )}
+      {brief.autonomyRollup?.length ? (
+        <small>Good: approvals and good calls out of all reviews. "Not now" does not count.</small>
+      ) : null}
+      <section className="rounded-lg border border-ds-line">
+        <h2 className="px-4 py-3">Recent decisions by people</h2>
+        {rows.length ? (
+          rows.map((row) => (
+            <div className="flex items-center gap-3 border-t border-ds-line px-4 py-3" key={row.id}>
+              <div className="flex-1 sm:flex sm:items-center sm:justify-between">
+                <div>
+                  {row.actorLabel} {row.summary}
+                  <div className="text-ds-muted">
+                    In {row.channel}
+                    <span className="sm:hidden"> · {row.timeLabel}</span>
+                  </div>
+                </div>
+                <time className="hidden text-ds-muted sm:block">{row.timeLabel}</time>
               </div>
-              {sublabel ? (
-                <div className="aui-num mt-0.5 text-xs text-ds-muted">{sublabel}</div>
-              ) : null}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      <section aria-label="Autonomy readiness" className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold text-ds-foreground">Autonomy readiness</h2>
-        {rollup.length === 0 ? (
-          <Card>
-            <CardContent className="py-6 text-sm text-ds-muted">
-              No agent action history yet.
-            </CardContent>
-          </Card>
+              <Link
+                className="rounded-md border border-ds-line px-3 py-1 text-sm font-medium"
+                href={row.inspectHref}
+              >
+                Inspect
+              </Link>
+            </div>
+          ))
         ) : (
-          <div className="flex flex-col gap-2">
-            {rollup.map((row) => (
-              <Card key={`${row.agentId}:${row.action}`} className="min-w-0 overflow-hidden">
-                <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="aui-mono break-all text-sm font-medium text-ds-foreground">
-                      {row.action}
-                    </span>
-                    <span className="aui-num break-words text-xs text-ds-muted">
-                      {row.agentName ?? row.agentId} · {row.totalActions}{" "}
-                      {row.totalActions === 1 ? "action" : "actions"} · {row.reviewedCount} reviewed
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <AutonomyLadderBadge
-                      rung={row.verdict.nextRung}
-                      {...(row.cleanRatePct !== null
-                        ? { acceptanceRatePct: row.cleanRatePct }
-                        : {})}
-                    />
-                    {row.verdict.reason === "eligible_for_graduation" ? (
-                      <Badge tone="ok">Ready to promote</Badge>
-                    ) : row.verdict.reason === "rollback_detected" ||
-                      row.verdict.reason === "drift_threshold_exceeded" ? (
-                      <Badge tone="warn">Review policy</Badge>
-                    ) : null}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          <p className="border-t border-ds-line px-4 py-3">No decisions yet.</p>
         )}
       </section>
-
-      {rows.length > 0 ? (
-        <ExecutiveAwarenessList title="Recent human decisions" rows={rows} />
-      ) : (
-        <section aria-label="Recent human decisions" className="flex flex-col gap-3">
-          <h2 className="text-sm font-semibold text-ds-foreground">Recent human decisions</h2>
-          <Card>
-            <CardContent className="py-6 text-sm text-ds-muted">
-              No human approvals or declines recorded yet.
-            </CardContent>
-          </Card>
-        </section>
-      )}
     </div>
   );
 }
