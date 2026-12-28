@@ -74,6 +74,26 @@ export function findBlockingSwitch(
   return null;
 }
 
+export function matchingPolicyRule(policy: PolicyDocument, action: string) {
+  let bestRule: PolicyRule | undefined;
+  let bestScore = -1;
+  for (const rule of policy.rules) {
+    const score = matchActionPattern(rule.action, action);
+    if (
+      score > bestScore ||
+      (score === bestScore &&
+        score > 0 &&
+        bestRule !== undefined &&
+        modeStrictness(rule.mode) > modeStrictness(bestRule.mode))
+    ) {
+      bestScore = score;
+      bestRule = rule;
+    }
+  }
+
+  return bestRule;
+}
+
 /**
  * Pure, fail-closed policy evaluator with non-bypassable code safety floors:
  * 1. Active kill switch always denies immediately.
@@ -93,22 +113,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluationRe
     };
   }
 
-  let bestRule: PolicyRule | undefined;
-  let bestScore = -1;
-  for (const rule of input.policy.rules) {
-    const score = matchActionPattern(rule.action, input.action);
-    if (
-      score > bestScore ||
-      (score === bestScore &&
-        score > 0 &&
-        bestRule !== undefined &&
-        modeStrictness(rule.mode) > modeStrictness(bestRule.mode))
-    ) {
-      bestScore = score;
-      bestRule = rule;
-    }
-  }
-
+  const bestRule = matchingPolicyRule(input.policy, input.action);
   if (!bestRule) {
     return {
       decision: "require_approval",
@@ -119,109 +124,72 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluationRe
 
   const effectiveRisk = maxRisk(input.risk, bestRule.minRisk);
 
+  const result = (
+    decision: PolicyEvaluationResult["decision"],
+    reason: string,
+  ): PolicyEvaluationResult => ({
+    decision,
+    effectiveRisk,
+    reason,
+    matchedRule: bestRule.action,
+  });
+
   if (bestRule.mode === "deny") {
-    return {
-      decision: "deny",
-      effectiveRisk,
-      reason: "policy_rule_denied",
-      matchedRule: bestRule.action,
-    };
+    return result("deny", "policy_rule_denied");
   }
 
   if (bestRule.mode !== "auto") {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason:
-        bestRule.mode === "require_approval" ? "policy_requires_approval" : "invalid_policy_mode",
-      matchedRule: bestRule.action,
-    };
+    return result(
+      "require_approval",
+      bestRule.mode === "require_approval" ? "policy_requires_approval" : "invalid_policy_mode",
+    );
   }
 
   // Caller-side tighten-only floor: caller may always escalate an auto rule to require_approval.
   if (input.requireApproval) {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason: "caller_required_approval",
-      matchedRule: bestRule.action,
-    };
+    return result("require_approval", "caller_required_approval");
   }
 
   // Code safety floor: critical actions never auto-execute.
   if (effectiveRisk === "critical") {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason: "critical_risk_floor",
-      matchedRule: bestRule.action,
-    };
+    return result("require_approval", "critical_risk_floor");
   }
 
   // Code safety floor: invalid spend inputs fail closed; capped rules require explicit amountCents;
   // money-moving actions require explicit per-action AND daily caps for auto.
   if (!Number.isSafeInteger(input.dailyAutoSpendCents) || input.dailyAutoSpendCents < 0) {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason: "invalid_daily_spend_total",
-      matchedRule: bestRule.action,
-    };
+    return result("require_approval", "invalid_daily_spend_total");
   }
   const hasMoneyCaps =
     bestRule.maxAmountCents !== undefined || bestRule.dailyCapCents !== undefined;
   if (hasMoneyCaps && input.amountCents === undefined) {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason: "amount_required_for_capped_rule",
-      matchedRule: bestRule.action,
-    };
+    return result("require_approval", "amount_required_for_capped_rule");
   }
   if (
     input.amountCents !== undefined &&
     (!Number.isSafeInteger(input.amountCents) || input.amountCents < 0)
   ) {
-    return {
-      decision: "require_approval",
-      effectiveRisk,
-      reason: "invalid_amount_cents",
-      matchedRule: bestRule.action,
-    };
+    return result("require_approval", "invalid_amount_cents");
   }
 
   const amount = input.amountCents ?? 0;
   if (amount > 0) {
     if (bestRule.maxAmountCents === undefined || bestRule.dailyCapCents === undefined) {
-      return {
-        decision: "require_approval",
-        effectiveRisk,
-        reason: "money_requires_explicit_caps",
-        matchedRule: bestRule.action,
-      };
+      return result("require_approval", "money_requires_explicit_caps");
     }
     if (amount > bestRule.maxAmountCents) {
-      return {
-        decision: bestRule.hardDenyOverCap ? "deny" : "require_approval",
-        effectiveRisk,
-        reason: "exceeds_max_amount_cap",
-        matchedRule: bestRule.action,
-      };
+      return result(
+        bestRule.hardDenyOverCap ? "deny" : "require_approval",
+        "exceeds_max_amount_cap",
+      );
     }
     if (input.dailyAutoSpendCents + amount > bestRule.dailyCapCents) {
-      return {
-        decision: bestRule.hardDenyOverCap ? "deny" : "require_approval",
-        effectiveRisk,
-        reason: "exceeds_daily_spend_cap",
-        matchedRule: bestRule.action,
-      };
+      return result(
+        bestRule.hardDenyOverCap ? "deny" : "require_approval",
+        "exceeds_daily_spend_cap",
+      );
     }
   }
 
-  return {
-    decision: "auto",
-    effectiveRisk,
-    reason: "policy_auto_allowed",
-    matchedRule: bestRule.action,
-  };
+  return result("auto", "policy_auto_allowed");
 }

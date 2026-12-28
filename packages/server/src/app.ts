@@ -1,3 +1,4 @@
+import { readBoundedBody } from "./body.ts";
 import {
   ARCHWAY_API_VERSION,
   ARCHWAY_VERSION_HEADER,
@@ -82,40 +83,18 @@ function refusal(c: Context, status: number, env: RefusalEnvelope) {
   return c.json(env, status as 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500 | 503);
 }
 
+function payloadTooLarge(maxBytes: number) {
+  return new ServiceError(413, {
+    code: "payload_too_large",
+    message: `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
+    retryable: false,
+    next_action: "Reduce request payload size and retry.",
+  });
+}
+
 async function readTextWithLimit(req: Request, maxBytes: number): Promise<string> {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new ServiceError(413, {
-      code: "payload_too_large",
-      message: `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
-      retryable: false,
-      next_action: "Reduce request payload size and retry.",
-    });
-  }
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new ServiceError(413, {
-          code: "payload_too_large",
-          message: `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
-          retryable: false,
-          next_action: "Reduce request payload size and retry.",
-        });
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks).toString("utf8");
+  const bytes = await readBoundedBody(req, maxBytes, () => payloadTooLarge(maxBytes));
+  return bytes?.toString("utf8") ?? "";
 }
 
 async function parseJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
@@ -284,24 +263,9 @@ export function createApp(opts: AppOptions) {
       });
     }
 
-    if (authHeader.length > 0) {
-      // Non-cookie Authorization path (Console OIDC Bearer JWT):
-      // - Dual credentials (session cookie + Authorization) fail closed with 401 inside resolveHumanAuth.
-      // - Cookie CSRF Origin/Sec-Fetch-Site checks do not apply to non-cookie Bearer requests.
-      // - Unconfigured OIDC fails closed with 401 human_session_required (never falls back to cookies).
-      const resolved = await opts.auth.resolveHumanAuth(c.req.raw.headers);
-      if (!resolved.ok) {
-        throw new ServiceError(resolved.status, {
-          code: resolved.code,
-          message: resolved.message,
-          retryable: resolved.retryable,
-          next_action: resolved.nextAction,
-        });
-      }
-      return resolved.human;
-    }
-
-    if (MUTATING_METHODS.has(c.req.method.toUpperCase())) {
+    // Only cookie mutations need origin checks. The resolver rejects dual credentials
+    // and never falls back to cookies for an unconfigured Console bearer token.
+    if (!authHeader && MUTATING_METHODS.has(c.req.method.toUpperCase())) {
       const secFetchSite = c.req.header("sec-fetch-site")?.toLowerCase();
       if (secFetchSite === "cross-site") {
         throw new ServiceError(403, {
@@ -463,11 +427,15 @@ export function createApp(opts: AppOptions) {
     return c.json(summary);
   });
 
+  async function feedback(c: Context, orgId: string) {
+    const filters = parseFeedbackFilters(c);
+    const items = await opts.service.listFeedback(orgId, filters);
+    return formatFeedbackResponse(c, items, filters.format);
+  }
+
   app.get("/v1/feedback", async (c) => {
     const agent = await requireAgent(c, "actions:read");
-    const filters = parseFeedbackFilters(c);
-    const items = await opts.service.listFeedback(agent.orgId, filters);
-    return formatFeedbackResponse(c, items, filters.format);
+    return feedback(c, agent.orgId);
   });
 
   app.post("/v1/warrants/verify", async (c) => {
@@ -477,20 +445,24 @@ export function createApp(opts: AppOptions) {
     return c.json(out);
   });
 
-  app.get("/v1/receipts", async (c) => {
-    const agent = await requireAgent(c, "receipts:read");
+  async function receipts(c: Context, orgId: string) {
     const actionId = c.req.query("actionId") || undefined;
     const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
     const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
     const verifyParam = c.req.query("verify");
     const verify = verifyParam === "true" || verifyParam === "1";
-    const out = await opts.service.listReceiptsWithSummary(agent.orgId, {
+    const out = await opts.service.listReceiptsWithSummary(orgId, {
       ...(actionId ? { actionId } : {}),
       ...(afterSeq !== undefined ? { afterSeq } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(verify ? { verify: true } : {}),
     });
     return c.json(out);
+  }
+
+  app.get("/v1/receipts", async (c) => {
+    const agent = await requireAgent(c, "receipts:read");
+    return receipts(c, agent.orgId);
   });
 
   app.get("/v1/me", async (c) => {
@@ -567,9 +539,7 @@ export function createApp(opts: AppOptions) {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
     await opts.service.assertHumanMember(human, orgId);
-    const filters = parseFeedbackFilters(c);
-    const items = await opts.service.listFeedback(orgId, filters);
-    return formatFeedbackResponse(c, items, filters.format);
+    return feedback(c, orgId);
   });
 
   app.post("/v1/orgs/:orgId/actions/:id/reconcile", async (c) => {
@@ -588,18 +558,7 @@ export function createApp(opts: AppOptions) {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
     await opts.service.assertHumanMember(human, orgId);
-    const actionId = c.req.query("actionId") || undefined;
-    const afterSeq = parseNonNegIntQuery(c.req.query("afterSeq"), "afterSeq");
-    const limit = parseNonNegIntQuery(c.req.query("limit"), "limit");
-    const verifyParam = c.req.query("verify");
-    const verify = verifyParam === "true" || verifyParam === "1";
-    const out = await opts.service.listReceiptsWithSummary(orgId, {
-      ...(actionId ? { actionId } : {}),
-      ...(afterSeq !== undefined ? { afterSeq } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-      ...(verify ? { verify: true } : {}),
-    });
-    return c.json(out);
+    return receipts(c, orgId);
   });
 
   app.get("/v1/orgs/:orgId/controls", async (c) => {
@@ -655,17 +614,17 @@ export function createApp(opts: AppOptions) {
     const human = await requireHuman(c);
     const orgId = c.req.param("orgId");
     await opts.service.assertHumanMember(human, orgId);
+    const reqOrigin = c.req.header("origin");
+    const headers: Record<string, string> = {
+      "cache-control": "no-store",
+      [ARCHWAY_VERSION_HEADER]: ARCHWAY_API_VERSION,
+    };
+    if (reqOrigin && trustedOrigins.has(reqOrigin)) {
+      headers["access-control-allow-origin"] = reqOrigin;
+      headers["access-control-allow-credentials"] = "true";
+    }
     if (opts.disableSse) {
       // Per WHATWG HTML spec, HTTP 204 tells EventSource not to reconnect (avoids serverless timeout storms).
-      const reqOrigin = c.req.header("origin");
-      const headers: Record<string, string> = {
-        "cache-control": "no-store",
-        [ARCHWAY_VERSION_HEADER]: ARCHWAY_API_VERSION,
-      };
-      if (reqOrigin && trustedOrigins.has(reqOrigin)) {
-        headers["access-control-allow-origin"] = reqOrigin;
-        headers["access-control-allow-credentials"] = "true";
-      }
       return new Response(null, { status: 204, headers });
     }
     let cleanupRef: (() => void) | null = null;
@@ -673,36 +632,31 @@ export function createApp(opts: AppOptions) {
       start(controller) {
         const enc = new TextEncoder();
         let closed = false;
-        const send = (evt: Record<string, unknown>) => {
+        const write = (evt?: Record<string, unknown>) => {
           if (closed) return;
           try {
-            controller.enqueue(enc.encode(`data: ${JSON.stringify(evt)}\n\n`));
+            controller.enqueue(
+              enc.encode(evt ? `data: ${JSON.stringify(evt)}\n\n` : ": keep-alive\n\n"),
+            );
           } catch {
             cleanup();
           }
         };
-        const heartbeat = setInterval(() => {
-          if (closed) return;
-          try {
-            controller.enqueue(enc.encode(": keep-alive\n\n"));
-          } catch {
-            cleanup();
-          }
-        }, 25_000);
+        const heartbeat = setInterval(() => write(), 25_000);
         heartbeat.unref?.();
         const cleanup = () => {
           if (closed) return;
           closed = true;
           clearInterval(heartbeat);
-          opts.service.events.off(orgId, send);
+          opts.service.events.off(orgId, write);
           c.req.raw.signal.removeEventListener("abort", cleanup);
           try {
             controller.close();
           } catch {}
         };
         cleanupRef = cleanup;
-        send({ type: "connected", orgId });
-        opts.service.events.on(orgId, send);
+        write({ type: "connected", orgId });
+        opts.service.events.on(orgId, write);
         if (c.req.raw.signal.aborted) {
           cleanup();
         } else {
@@ -713,18 +667,9 @@ export function createApp(opts: AppOptions) {
         cleanupRef?.();
       },
     });
-    const reqOrigin = c.req.header("origin");
-    const sseHeaders: Record<string, string> = {
-      "content-type": "text/event-stream",
-      "cache-control": "no-store",
-      "x-accel-buffering": "no",
-      [ARCHWAY_VERSION_HEADER]: ARCHWAY_API_VERSION,
-    };
-    if (reqOrigin && trustedOrigins.has(reqOrigin)) {
-      sseHeaders["access-control-allow-origin"] = reqOrigin;
-      sseHeaders["access-control-allow-credentials"] = "true";
-    }
-    return new Response(stream, { headers: sseHeaders });
+    return new Response(stream, {
+      headers: { ...headers, "content-type": "text/event-stream", "x-accel-buffering": "no" },
+    });
   });
 
   app.post("/v1/webhooks/slack", async (c) => {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CockpitAction } from "./lib/api";
 import {
   deriveImpactPreview,
@@ -52,8 +52,8 @@ describe("apps/cockpit invariants", () => {
   it("enforces Archway New v3 app surface typography & Activity/Brief read-only invariants", () => {
     const layoutSrc = readFileSync(join(cockpitRoot, "src/app/layout.tsx"), "utf8");
     expect(layoutSrc).toContain('data-ds-surface="app"');
-    expect(layoutSrc).toContain("Instrument_Sans");
-    expect(layoutSrc).toContain("Geist_Mono");
+    expect(layoutSrc).toContain("@fontsource-variable/instrument-sans");
+    expect(layoutSrc).toContain("@fontsource-variable/geist-mono");
     expect(layoutSrc).not.toContain("Inter");
 
     const activitySrc = readFileSync(join(cockpitRoot, "src/app/activity/page.tsx"), "utf8");
@@ -110,8 +110,10 @@ describe("apps/cockpit invariants", () => {
   it("keeps Executive Brief strictly read-only with zero approval buttons", () => {
     const briefSrc = readFileSync(join(cockpitRoot, "src/app/brief/page.tsx"), "utf8");
     expect(briefSrc).toContain('data-read-only="true"');
-    expect(briefSrc).toContain("ExecutiveAwarenessList");
-    expect(briefSrc).not.toMatch(/<Button|onApprove|decide\(/);
+    expect(briefSrc).toContain("Recent decisions by people");
+    expect(briefSrc).toContain("feedbackExportUrl");
+    expect(briefSrc).toContain("Export feedback");
+    expect(briefSrc).not.toMatch(/onApprove|decide\(|reconcile\(|submitFeedback\(/);
   });
 
   it("scans @archwayai/ui/dist in Tailwind v4 globals.css so shared components stay styled", () => {
@@ -123,10 +125,11 @@ describe("apps/cockpit invariants", () => {
     const reqSrc = readFileSync(join(cockpitRoot, "src/app/requests/page.tsx"), "utf8");
     expect(reqSrc).toContain("ImpactPreview");
     expect(reqSrc).toContain("projectDecisionCard");
-    expect(reqSrc).toContain("artifact={<ImpactPreview {...card.impact} />}");
+    expect(reqSrc).toContain("<ImpactPreview {...card.impact} />");
     expect(reqSrc).toContain("hashchange");
-    expect(reqSrc).toContain("aria-expanded={isExpanded}");
-    expect(reqSrc).toContain("aria-controls={isExpanded ? `details-${a.id}` : undefined}");
+    expect(reqSrc).toContain('<Disclosure summary="For developers">');
+    expect(reqSrc).toContain("<Panel");
+    expect(reqSrc).toContain("components/panel");
     expect(reqSrc).not.toMatch(/trustLine=\{[^}]*payloadSha256/);
   });
 
@@ -259,7 +262,7 @@ describe("apps/cockpit invariants", () => {
   });
 
   it("maps real packages/core policy.ts reasons and formats ISO-4217 minor units accurately", () => {
-    expect(humanizePolicyReason("policy_requires_approval")).toBe("Approval required by policy");
+    expect(humanizePolicyReason("policy_requires_approval")).toBe("A rule asks for a person.");
     expect(humanizePolicyReason("no_matching_policy_rule")).toBe("No matching policy rule");
     expect(humanizePolicyReason("critical_risk_floor")).toBe("Critical risk requires approval");
     expect(humanizePolicyReason("policy_rule_denied")).toBe("Blocked by policy rule");
@@ -273,6 +276,17 @@ describe("apps/cockpit invariants", () => {
     expect(formatMoney(12500, "KWD")).toBe("KWD\u00a012.500");
     expect(formatMoney(Number.NaN, "USD")).toBeNull();
     expect(formatMoney(100, "INVALID")).toBeNull();
+  });
+
+  it("keeps the original units when currency formatting fails", () => {
+    const formatter = vi.spyOn(Intl, "NumberFormat").mockImplementation(function () {
+      throw new RangeError();
+    });
+    try {
+      expect(formatMoney(1005, "JPY")).toBe("1005 minor units (JPY)");
+    } finally {
+      formatter.mockRestore();
+    }
   });
 
   it("uses literal dot notation for NEXT_PUBLIC_ACTION_LEDGER_URL so Next.js inlines it in client bundles", () => {
@@ -387,39 +401,41 @@ describe("apps/cockpit invariants", () => {
 
   it("wires shared org switcher into CockpitFrame and all five Cockpit pages", () => {
     const navSrc = readFileSync(join(cockpitRoot, "src/components/cockpit-frame.tsx"), "utf8");
-    expect(navSrc).toContain('aria-label="Organization"');
+    expect(navSrc).toContain("onSelectOrg(o.id)");
     expect(navSrc).toContain("resolveSelectedOrgId");
     expect(navSrc).toContain("withOrgParam");
+    expect(navSrc).toContain("ORG_CHANGE_EVENT");
+    expect(navSrc).toContain("Workspace.Provider");
 
     for (const page of [
       "src/app/requests/page.tsx",
       "src/app/activity/page.tsx",
       "src/app/ledger/page.tsx",
       "src/app/brief/page.tsx",
-      "src/app/controls/page.tsx",
+      "src/app/rules/page.tsx",
+      "src/app/agents/page.tsx",
+      "src/app/stops/page.tsx",
     ]) {
       const src = readFileSync(join(cockpitRoot, page), "utf8");
-      expect(src, page).toContain("resolveSelectedOrgId");
-      expect(src, page).toContain("ORG_CHANGE_EVENT");
+      expect(src, page).toContain("useWorkspace()");
       expect(src, page).not.toMatch(/me\.orgs\[0\]\?\.id/);
     }
   });
 
   it("prevents unbroken monospace ID overflow on /requests and enriches focused action proof", () => {
     const css = readFileSync(join(cockpitRoot, "src/app/globals.css"), "utf8");
-    expect(css).toContain(".aui-mono");
+    expect(css).toContain(".stack pre");
     expect(css).toContain("overflow-wrap: anywhere");
 
     const reqSrc = readFileSync(join(cockpitRoot, "src/app/requests/page.tsx"), "utf8");
     expect(reqSrc).toContain('aria-label="Focused action"');
-    expect(reqSrc).toContain("focusedAction.payloadSha256");
-    expect(reqSrc).toContain("focusedAction.rationale");
-    expect(reqSrc).toContain("focusedAction.outcome");
-    expect(reqSrc).toContain("safeTraceUrl(focusedAction)");
-    expect(reqSrc).toMatch(
-      /border-ds-warning\/50[^"]*min-w-0[^"]*overflow-hidden|min-w-0[^"]*overflow-hidden[^"]*border-ds-warning\/50/,
-    );
-    expect(reqSrc).toContain("break-all");
+    expect(reqSrc).toContain("a.payloadSha256");
+    expect(reqSrc).toContain("a.rationale");
+    expect(reqSrc).toContain("a.outcome");
+    expect(reqSrc).toContain("safeTraceUrl(a)");
+    expect(reqSrc).toContain("JSON.stringify(a, null, 2)");
+    expect(css).toContain("white-space: pre-wrap");
+    expect(css).toContain("minmax(0, 1fr)");
   });
 
   it("validates Google OAuth configuration, redirect safety, auth errors, and sign-in button wiring", async () => {
@@ -476,6 +492,7 @@ describe("apps/cockpit invariants", () => {
       humanizeReceiptDetails,
       humanizeReceiptVerb,
       humanizeReasonCode,
+      actionObject,
       humanizeStatus,
       summarizeFeedback,
     } = await import("./lib/format");
@@ -484,13 +501,18 @@ describe("apps/cockpit invariants", () => {
     expect(humanizeActor("user", "usr_01abc")).toBe("User usr_01abc");
     expect(humanizeActor("agent", "agt_support_cx")).toBe("Agent agt_support_cx");
 
+    expect(actionObject("refund")).toBe("refund");
+    expect(actionObject("shopify.refund.create")).toBe("refund");
+    expect(actionObject("commerce.order.tag")).toBe("order tag");
+    expect(actionObject("price.change")).toBe("price change");
+    expect(actionObject("customer.data.delete")).toBe("customer data delete");
     expect(humanizeStatus("pending_approval")).toBe("Needs approval");
     expect(humanizeStatus("outcome_unknown")).toBe("Outcome unknown");
     expect(humanizeStatus("recorded")).toBe("Logged");
     expect(humanizeAttestation("warrant_governed").label).toBe("Gated");
     expect(humanizeAttestation("policy_auto").label).toBe("Auto-allowed");
     expect(humanizeAttestation("agent_reported").label).toBe("Observed");
-    expect(humanizeReasonCode("missing_business_rule")).toBe("Missing rule");
+    expect(humanizeReasonCode("missing_business_rule")).toBe("A rule is missing");
     expect(humanizeReceiptVerb("action.recorded")).toEqual({ label: "Logged", tone: "neutral" });
     expect(humanizeReceiptVerb("action.approved")).toEqual({ label: "Approved", tone: "ok" });
     expect(
@@ -534,7 +556,7 @@ describe("apps/cockpit invariants", () => {
     expect(grouped[0]).toMatchObject({ signal: "reinforce", label: "Good call", count: 3 });
     expect(grouped[1]).toMatchObject({
       signal: "correct",
-      label: "Needs change · Missing rule · Check spend cap",
+      label: "Needs change · A rule is missing · Check spend cap",
       count: 1,
     });
   });
@@ -566,7 +588,9 @@ describe("apps/cockpit invariants", () => {
       "src/app/activity/page.tsx",
       "src/app/brief/page.tsx",
       "src/app/ledger/page.tsx",
-      "src/app/controls/page.tsx",
+      "src/app/rules/page.tsx",
+      "src/app/agents/page.tsx",
+      "src/app/stops/page.tsx",
       "src/app/sign-in/sign-in-form.tsx",
       "src/lib/format.ts",
       "src/lib/impact-preview.ts",
@@ -575,5 +599,56 @@ describe("apps/cockpit invariants", () => {
       expect(src, file).not.toMatch(/[—–→…]/);
       expect(src, file).not.toMatch(/\(receipted\)|\(fail-closed\)|RL\/eval|cryptographic proof/i);
     }
+  });
+});
+
+describe("Policy alerts", () => {
+  it("distinguishes a denied proposal from an agent report against a deny rule", async () => {
+    const { alertDescription } = await import("./lib/format");
+    const blocked = makeAction({ status: "denied", policyReason: "policy_rule_denied" });
+    expect(alertDescription(blocked)).toBe("Blocked by policy rule");
+    expect(
+      alertDescription({
+        ...blocked,
+        status: "recorded",
+        attestation: "agent_reported",
+        policyViolation: true,
+      }),
+    ).toBe(
+      "The agent reported this action although a rule denied it. Action Ledger did not stop it.",
+    );
+  });
+  it.each([
+    ["kill_switch_active:org", "an organization stop was active"],
+    ["kill_switch_active:agent", "an agent stop was active"],
+    ["kill_switch_active:action", "a stop was active for this action"],
+    ["policy_rule_denied", "a rule denied it"],
+    ["policy_requires_approval", "a rule required a person's approval"],
+    ["exceeds_max_amount_cap", "the amount exceeded the per-action limit"],
+    ["exceeds_daily_spend_cap", "the amount exceeded the daily spending limit"],
+    ["critical_risk_floor", "critical risk required approval"],
+    ["caller_required_approval", "the caller requested approval"],
+    ["invalid_daily_spend_total", "the daily spend check failed"],
+    [
+      "amount_required_for_capped_rule",
+      "the amount needed to check the spending limit was missing",
+    ],
+    ["money_requires_explicit_caps", "required spending limits were missing"],
+    ["invalid_amount_cents", "the amount was invalid"],
+    ["invalid_policy_mode", "the rule was invalid"],
+  ])("explains a report with %s in actions and receipts", async (policyReason, reason) => {
+    const { alertDescription, humanizeReceiptDetails } = await import("./lib/format");
+    const expected =
+      "The agent reported this action although " + reason + ". Action Ledger did not stop it.";
+    const a = makeAction({
+      policyReason,
+      status: "recorded",
+      policyViolation: true,
+      attestation: "agent_reported",
+    });
+    expect(alertDescription(a)).toBe(expected);
+    expect(
+      humanizeReceiptDetails("action.recorded", { policyViolation: true, policyReason }),
+    ).toContain(expected);
   });
 });

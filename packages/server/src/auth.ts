@@ -77,6 +77,17 @@ function normalizeOrigin(raw: string): string {
   return new URL(raw).origin;
 }
 
+function sessionRequired(): ResolveHumanResult {
+  return {
+    ok: false,
+    status: 401,
+    code: "human_session_required",
+    message: "Authenticated human session required.",
+    retryable: false,
+    nextAction: "Sign in via /api/auth/sign-in/email or Cockpit.",
+  };
+}
+
 export function createHumanAuthResolver(opts: {
   readonly resolveSession: (headers: Headers) => Promise<HumanPrincipal | null>;
   readonly consoleOidc?: ConsoleOidcConfig;
@@ -98,7 +109,10 @@ export function createHumanAuthResolver(opts: {
         };
       }
 
-      if (hasBetterAuthSessionCookie(headers)) {
+      if (
+        hasBetterAuthSessionCookie(headers) ||
+        (headers.get("cookie")?.trim() && (await opts.resolveSession(headers)))
+      ) {
         return {
           ok: false,
           status: 401,
@@ -108,30 +122,7 @@ export function createHumanAuthResolver(opts: {
           nextAction: "Send either a Better Auth session cookie or a Bearer token, not both.",
         };
       }
-      if (headers.get("cookie")?.trim()) {
-        const cookieSession = await opts.resolveSession(headers);
-        if (cookieSession) {
-          return {
-            ok: false,
-            status: 401,
-            code: "dual_credentials_not_allowed",
-            message: "Cannot supply both a session cookie and an Authorization header.",
-            retryable: false,
-            nextAction: "Send either a Better Auth session cookie or a Bearer token, not both.",
-          };
-        }
-      }
-
-      if (!consoleOidcVerifier) {
-        return {
-          ok: false,
-          status: 401,
-          code: "human_session_required",
-          message: "Authenticated human session required.",
-          retryable: false,
-          nextAction: "Sign in via /api/auth/sign-in/email or Cockpit.",
-        };
-      }
+      if (!consoleOidcVerifier) return sessionRequired();
 
       const token = extractBearerToken(authHeader);
       if (!token) {
@@ -167,17 +158,7 @@ export function createHumanAuthResolver(opts: {
     }
 
     const sessionHuman = await opts.resolveSession(headers);
-    if (!sessionHuman) {
-      return {
-        ok: false,
-        status: 401,
-        code: "human_session_required",
-        message: "Authenticated human session required.",
-        retryable: false,
-        nextAction: "Sign in via /api/auth/sign-in/email or Cockpit.",
-      };
-    }
-
+    if (!sessionHuman) return sessionRequired();
     return { ok: true, authMethod: "session", human: sessionHuman };
   }
 

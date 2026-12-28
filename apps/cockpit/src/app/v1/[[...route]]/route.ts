@@ -4,26 +4,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export function GET(req: Request) {
-  return handleActionLedgerRequest(req);
-}
-
-export function POST(req: Request) {
-  return handleActionLedgerRequest(req);
-}
-
-export function PUT(req: Request) {
-  return handleActionLedgerRequest(req);
-}
-
-export function PATCH(req: Request) {
-  return handleActionLedgerRequest(req);
-}
-
-export function DELETE(req: Request) {
-  return handleActionLedgerRequest(req);
-}
-
-export function OPTIONS(req: Request) {
-  return handleActionLedgerRequest(req);
-}
+export const GET = handleActionLedgerRequest;
+export const POST = handleActionLedgerRequest;
+export const PUT = handleActionLedgerRequest;
+export const PATCH = handleActionLedgerRequest;
+export const DELETE = handleActionLedgerRequest;
+export const OPTIONS = handleActionLedgerRequest;

@@ -1,3 +1,11 @@
+import {
+  ServiceError,
+  requireActionTx,
+  findReplayTx,
+  actionDigest,
+  receiptTraceRef,
+  evaluateAction,
+} from "./action-store.ts";
 import { EventEmitter } from "node:events";
 import {
   DIGEST_DOMAINS,
@@ -6,13 +14,13 @@ import {
   buildReceipt,
   canonicalDigest,
   deriveSubjectPepper,
-  evaluatePolicy,
   findBlockingSwitch,
   hashSubjectRef,
   newId,
   signWarrant,
   verifyReceiptChain,
   verifyWarrantToken,
+  type BuildReceiptInput,
   type ActionOutcome,
   type ActionStatus,
   type ActiveKillSwitch,
@@ -28,7 +36,6 @@ import {
   type ReceiptRecord,
   type ReceiptVerb,
   type ReconcileActionInput,
-  type RefusalEnvelope,
   type RiskTier,
   type TraceRef,
 } from "@archwayai/action-ledger-core";
@@ -43,16 +50,7 @@ import { checkConsoleOidcOrgScope } from "./console-oidc.ts";
 import { withOrgTx } from "./db/client.ts";
 import { createHooksService } from "./hooks-service.ts";
 
-export class ServiceError extends Error {
-  readonly status: number;
-  readonly envelope: RefusalEnvelope;
-  constructor(status: number, envelope: RefusalEnvelope) {
-    super(`${envelope.code}: ${envelope.message}`);
-    this.name = "ServiceError";
-    this.status = status;
-    this.envelope = envelope;
-  }
-}
+export { ServiceError };
 
 export interface ActionView {
   readonly id: string;
@@ -140,6 +138,10 @@ const DEFAULT_POLICY: PolicyDocument = {
   ],
 };
 
+type ReceiptDraft = Omit<BuildReceiptInput, "id" | "orgId" | "seq" | "createdAt" | "prevHash">;
+
+export type SingleReceiptDraft = ReceiptDraft & { orgId: string; orgLedgerLockHeld?: boolean };
+
 export interface ActiveKillSwitchRow {
   id: string;
   scope: "org" | "agent" | "action";
@@ -218,12 +220,7 @@ async function loadActiveSwitchesTx(
   client: pg.PoolClient,
   orgId: string,
 ): Promise<ActiveKillSwitch[]> {
-  const res = await client.query<{
-    id: string;
-    scope: "org" | "agent" | "action";
-    target: string | null;
-    reason: string;
-  }>(
+  const res = await client.query<ActiveKillSwitchRow>(
     `SELECT id, scope, target, reason FROM al_kill_switches
      WHERE org_id = $1 AND released_at IS NULL`,
     [orgId],
@@ -312,6 +309,70 @@ export interface OrgEventBus {
   listenerCount(orgId: string): number;
 }
 
+async function acquireOrgLedgerAndSpendLockTx(client: pg.PoolClient, orgId: string): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_receipts:${orgId}`]);
+}
+
+async function acquirePolicyLockTx(client: pg.PoolClient, orgId: string): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_policy:${orgId}`]);
+}
+
+function controlReceipt(orgId: string, actorId: string) {
+  return {
+    orgId,
+    actorType: "human" as const,
+    actorId,
+    actionId: null,
+    payloadSha256: null,
+    subjectRef: null,
+  };
+}
+
+interface WarrantRow {
+  id: string;
+  action_id: string;
+  org_id: string;
+  payload_sha256: string;
+  created_at: Date;
+  expires_at: Date;
+  consumed_at: Date | null;
+}
+
+async function loadActionWarrantTx(client: pg.PoolClient, orgId: string, actionId: string) {
+  const result = await client.query<WarrantRow>(
+    `SELECT id, action_id, org_id, payload_sha256, created_at, expires_at, consumed_at
+     FROM al_warrants WHERE org_id = $1 AND action_id = $2 LIMIT 1`,
+    [orgId, actionId],
+  );
+  return result.rows[0];
+}
+
+async function receiptHeadTx(client: pg.PoolClient, orgId: string) {
+  const head = await client.query<{ seq: string; hash: string }>(
+    `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
+    [orgId],
+  );
+  const row = head.rows[0];
+  return { seq: row ? Number(row.seq) : 0, hash: row?.hash ?? GENESIS_PREV_HASH };
+}
+
+async function actionReceiptsTx(client: pg.PoolClient, orgId: string, actionId: string) {
+  const rRes = await client.query<ReceiptRow>(
+    `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC`,
+    [orgId, actionId],
+  );
+  return rRes.rows.map(rowToReceipt);
+}
+
+const hookStore = {
+  rowToReceipt,
+  loadEvalContextTx,
+  loadActivePolicyTx,
+  acquireOrgLedgerAndSpendLockTx,
+  acquirePolicyLockTx,
+};
+export type HookStore = typeof hookStore;
+
 export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   const now = cfg.now ?? (() => new Date());
   const subjectPepper = cfg.subjectPepper ?? deriveSubjectPepper(cfg.warrantSecret);
@@ -362,37 +423,6 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     };
   }
 
-  interface ReceiptDraft {
-    readonly verb: ReceiptVerb;
-    readonly actionId: string | null;
-    readonly actorType: ReceiptActorType;
-    readonly actorId: string;
-    readonly payloadSha256: string | null;
-    readonly subjectRef: string | null;
-    readonly body: Record<string, unknown>;
-  }
-
-  async function acquireOrgLedgerAndSpendLockTx(
-    client: pg.PoolClient,
-    orgId: string,
-  ): Promise<void> {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_receipts:${orgId}`]);
-  }
-
-  async function acquireIdempotencyLockTx(
-    client: pg.PoolClient,
-    orgId: string,
-    idempotencyKey: string,
-  ): Promise<void> {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-      `al_idem:${orgId}:${idempotencyKey}`,
-    ]);
-  }
-
-  async function acquirePolicyLockTx(client: pg.PoolClient, orgId: string): Promise<void> {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`al_policy:${orgId}`]);
-  }
-
   async function appendReceiptsBatchTx(
     client: pg.PoolClient,
     orgId: string,
@@ -403,12 +433,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     if (!opts.orgLedgerLockHeld) {
       await acquireOrgLedgerAndSpendLockTx(client, orgId);
     }
-    const head = await client.query<{ seq: string; hash: string }>(
-      `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
-      [orgId],
-    );
-    let prevSeq = head.rows[0] ? Number(head.rows[0].seq) : 0;
-    let prevHash = head.rows[0]?.hash ?? GENESIS_PREV_HASH;
+    const head = await receiptHeadTx(client, orgId);
+    let prevSeq = head.seq;
+    let prevHash = head.hash;
     const records: ReceiptRecord[] = [];
     const placeholders: string[] = [];
     const values: unknown[] = [];
@@ -418,13 +445,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         id: newId("receipt"),
         orgId,
         seq: prevSeq + 1,
-        verb: draft.verb,
-        actionId: draft.actionId,
-        actorType: draft.actorType,
-        actorId: draft.actorId,
-        payloadSha256: draft.payloadSha256,
-        subjectRef: draft.subjectRef,
-        body: draft.body,
+        ...draft,
         createdAt: now().toISOString(),
         prevHash,
       });
@@ -464,42 +485,24 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
 
   async function appendReceiptTx(
     client: pg.PoolClient,
-    params: {
-      orgId: string;
-      verb: ReceiptVerb;
-      actionId: string | null;
-      actorType: ReceiptActorType;
-      actorId: string;
-      payloadSha256: string | null;
-      subjectRef: string | null;
-      body: Record<string, unknown>;
-      orgLedgerLockHeld?: boolean;
-    },
+    { orgId, orgLedgerLockHeld, ...draft }: SingleReceiptDraft,
   ): Promise<ReceiptRecord> {
-    const records = await appendReceiptsBatchTx(
-      client,
-      params.orgId,
-      [
-        {
-          verb: params.verb,
-          actionId: params.actionId,
-          actorType: params.actorType,
-          actorId: params.actorId,
-          payloadSha256: params.payloadSha256,
-          subjectRef: params.subjectRef,
-          body: params.body,
-        },
-      ],
-      params.orgLedgerLockHeld ? { orgLedgerLockHeld: true } : {},
-    );
+    const records = await appendReceiptsBatchTx(client, orgId, [draft], {
+      orgLedgerLockHeld: !!orgLedgerLockHeld,
+    });
     return records[0]!;
   }
 
-  async function requireMember(
-    orgId: string,
+  async function assertHumanMember(
     human: HumanPrincipal,
-    allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[],
-  ): Promise<"owner" | "admin" | "approver" | "viewer"> {
+    orgId: string,
+    allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[] = [
+      "owner",
+      "admin",
+      "approver",
+      "viewer",
+    ],
+  ): Promise<string> {
     if (human.authSource === "console_oidc") {
       let orgRow: { id: string; slug: string } | null = null;
       if (human.consoleOrgId && (human.mappedOrgId === undefined || human.mappedOrgId === orgId)) {
@@ -552,16 +555,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     return role;
   }
 
-  function signWarrantRow(row: {
-    id: string;
-    action_id: string;
-    org_id: string;
-    agent_id: string;
-    action: string;
-    payload_sha256: string;
-    created_at: Date;
-    expires_at: Date;
-  }): string {
+  function signWarrantRow(
+    row: Omit<WarrantRow, "consumed_at"> & { agent_id: string; action: string },
+  ): string {
     return signWarrant(
       {
         warrantId: row.id,
@@ -607,29 +603,20 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
 
     if (expiredPending.rows.length === 0 && unknownWarrants.rows.length === 0) return;
 
-    const drafts: ReceiptDraft[] = [];
-    for (const a of expiredPending.rows) {
-      drafts.push({
-        verb: "action.expired",
+    const drafts = [...expiredPending.rows, ...unknownWarrants.rows].map((a): ReceiptDraft => {
+      const expired = a.status === "expired";
+      return {
+        verb: expired ? "action.expired" : "action.outcome_unknown",
         actionId: a.id,
         actorType: "system",
         actorId: "action-ledger.sweep",
         payloadSha256: a.payload_sha256,
         subjectRef: a.subject_ref,
-        body: { action: a.action, expiredAt: ts.toISOString() },
-      });
-    }
-    for (const a of unknownWarrants.rows) {
-      drafts.push({
-        verb: "action.outcome_unknown",
-        actionId: a.id,
-        actorType: "system",
-        actorId: "action-ledger.sweep",
-        payloadSha256: a.payload_sha256,
-        subjectRef: a.subject_ref,
-        body: { action: a.action, reason: "warrant_expired_uncompleted" },
-      });
-    }
+        body: expired
+          ? { action: a.action, expiredAt: ts.toISOString() }
+          : { action: a.action, reason: "warrant_expired_uncompleted" },
+      };
+    });
     await appendReceiptsBatchTx(client, orgId, drafts);
   }
 
@@ -692,13 +679,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         [keyId, orgId, "Default Agent Key", agentId, key.prefix, key.hash, userId],
       );
       await appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, userId),
         verb: "policy.updated",
-        actionId: null,
-        actorType: "human",
-        actorId: userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { policyVersion: 1, ruleCount: rules.length },
       });
     });
@@ -716,14 +698,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     receipt: ReceiptRecord;
     replayed: boolean;
   }> {
-    const payloadObj = {
-      action: input.action,
-      target: input.target,
-      input: input.input,
-      amountCents: input.amountCents ?? null,
-      currency: input.currency ?? null,
-    };
-    const payloadSha256 = canonicalDigest(DIGEST_DOMAINS.actionPayload, payloadObj);
+    const payloadSha256 = actionDigest(input);
     const subjectRef = input.subject
       ? hashSubjectRef(agent.orgId, input.subject, subjectPepper)
       : null;
@@ -743,25 +718,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       await sweepOrgTx(client, agent.orgId);
 
       if (opts.idempotencyKey) {
-        await acquireIdempotencyLockTx(client, agent.orgId, opts.idempotencyKey);
-        const existing = await client.query<ActionRow>(
-          `SELECT * FROM al_actions WHERE org_id = $1 AND idempotency_key = $2 FOR UPDATE`,
-          [agent.orgId, opts.idempotencyKey],
-        );
-        const row = existing.rows[0];
-        if (row) {
-          if (row.idempotency_digest !== idemDigest) {
-            throw new ServiceError(409, {
-              code: "idempotency_conflict",
-              message: "Idempotency-Key was already used with a different action payload.",
-              retryable: false,
-              next_action: "Generate a fresh Idempotency-Key for the new payload.",
-            });
-          }
-          const rec = await client.query<ReceiptRow>(
-            `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq DESC LIMIT 1`,
-            [agent.orgId, row.id],
-          );
+        const replay = await findReplayTx(client, agent.orgId, opts.idempotencyKey, idemDigest);
+        if (replay) {
+          const { row } = replay;
           let warrant: string | undefined;
           if (row.status === "approved" && row.agent_id === agent.agentId) {
             const switches = await loadActiveSwitchesTx(client, agent.orgId);
@@ -769,22 +728,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
               findBlockingSwitch(switches, row.agent_id, row.action) ??
               findBlockingSwitch(switches, agent.agentId, row.action);
             if (!blocked) {
-              const w = await client.query<{
-                id: string;
-                action_id: string;
-                org_id: string;
-                payload_sha256: string;
-                created_at: Date;
-                expires_at: Date;
-                consumed_at: Date | null;
-              }>(
-                `SELECT id, action_id, org_id, payload_sha256, created_at, expires_at, consumed_at
-                 FROM al_warrants WHERE org_id = $1 AND action_id = $2 LIMIT 1`,
-                [agent.orgId, row.id],
-              );
-              if (w.rows[0] && w.rows[0].consumed_at === null && w.rows[0].expires_at > now()) {
+              const warrantRow = await loadActionWarrantTx(client, agent.orgId, row.id);
+              if (warrantRow && warrantRow.consumed_at === null && warrantRow.expires_at > now()) {
                 warrant = signWarrantRow({
-                  ...w.rows[0],
+                  ...warrantRow,
                   agent_id: row.agent_id,
                   action: row.action,
                 });
@@ -794,7 +741,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           return {
             action: rowToAction(row),
             ...(warrant ? { warrant } : {}),
-            receipt: rowToReceipt(rec.rows[0]!),
+            receipt: rowToReceipt(replay.receipt),
             replayed: true,
             slackChannelId: null as string | null,
           };
@@ -807,23 +754,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       }
 
       const evalTs = now();
-      const { policy, activeSwitches, dailyAutoSpendCents, slackChannelId } =
-        await loadEvalContextTx(client, agent.orgId, {
-          includeDailySpend: hasPositiveAmount,
-          includeSlackChannel: true,
-          nowTs: evalTs,
-        });
-
-      const evaluation = evaluatePolicy({
-        action: input.action,
-        risk: input.risk,
-        agentId: agent.agentId,
-        ...(input.requireApproval ? { requireApproval: true } : {}),
-        ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
-        dailyAutoSpendCents,
-        policy,
-        activeSwitches,
+      const context = await loadEvalContextTx(client, agent.orgId, {
+        includeDailySpend: hasPositiveAmount,
+        includeSlackChannel: true,
+        nowTs: evalTs,
       });
+
+      const { slackChannelId } = context;
+      const evaluation = evaluateAction(input, agent.agentId, context, input.requireApproval);
 
       const actionId = newId("action");
       const createdAt = now();
@@ -874,26 +812,23 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       );
       const actionRow = inserted.rows[0]!;
 
-      const proposedTraceRef =
-        input.trace && (input.trace.provider || input.trace.traceId || input.trace.spanId)
-          ? {
-              ...(input.trace.provider ? { provider: input.trace.provider } : {}),
-              ...(input.trace.traceId ? { traceId: input.trace.traceId } : {}),
-              ...(input.trace.spanId ? { spanId: input.trace.spanId } : {}),
-            }
-          : undefined;
+      const proposedTraceRef = receiptTraceRef(input.trace);
       const rationaleSha256 = input.rationale
         ? canonicalDigest(DIGEST_DOMAINS.rationale, input.rationale)
         : undefined;
 
+      const binding = { actionId, payloadSha256, subjectRef };
+      const policyActor = {
+        ...binding,
+        actorType: "system" as const,
+        actorId: "action-ledger.policy",
+      };
       const receiptDrafts: ReceiptDraft[] = [
         {
           verb: "action.proposed",
-          actionId,
+          ...binding,
           actorType: "agent",
           actorId: agent.agentId,
-          payloadSha256,
-          subjectRef,
           body: {
             action: input.action,
             risk: evaluation.effectiveRisk,
@@ -910,11 +845,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       if (status === "denied") {
         receiptDrafts.push({
           verb: "action.denied",
-          actionId,
-          actorType: "system",
-          actorId: "action-ledger.policy",
-          payloadSha256,
-          subjectRef,
+          ...policyActor,
           body: {
             reason: evaluation.reason,
             ...(evaluation.blockingSwitchId ? { switchId: evaluation.blockingSwitchId } : {}),
@@ -939,11 +870,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
         receiptDrafts.push({
           verb: "action.warrant_issued",
-          actionId,
-          actorType: "system",
-          actorId: "action-ledger.policy",
-          payloadSha256,
-          subjectRef,
+          ...policyActor,
           body: { warrantId, mode: "auto", expiresAt: expiresAt.toISOString() },
         });
       }
@@ -1038,7 +965,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       expectedSlackTs?: string;
     } = { channel: "cockpit" },
   ): Promise<{ action: ActionView; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human, ["owner", "admin", "approver"]);
+    await assertHumanMember(human, orgId, ["owner", "admin", "approver"]);
 
     const isPenalizedDecline = input.verdict === "decline" && input.declineReason !== "timing_only";
 
@@ -1048,19 +975,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       }
       await sweepOrgTx(client, orgId);
 
-      const res = await client.query<ActionRow>(
-        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-        [orgId, actionId],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        throw new ServiceError(404, {
-          code: "action_not_found",
-          message: "Action not found in this organization.",
-          retryable: false,
-          next_action: "Refresh the queue to view active actions.",
-        });
-      }
+      const row = await requireActionTx(client, orgId, actionId, "update", {
+        message: "Action not found in this organization.",
+        next_action: "Refresh the queue to view active actions.",
+      });
       if (row.status !== "pending_approval") {
         throw new ServiceError(409, {
           code: "action_already_decided",
@@ -1138,6 +1056,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       );
       const nextRow = updated.rows[0]!;
 
+      const binding = { actionId, payloadSha256: row.payload_sha256, subjectRef: row.subject_ref };
+      const reviewer = { ...binding, actorType: "human" as const, actorId: human.userId };
       let receipt: ReceiptRecord;
       let demoted: { version: number; reason: string } | null = null;
       if (input.verdict === "approve") {
@@ -1151,20 +1071,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         const approvedReceipts = await appendReceiptsBatchTx(client, orgId, [
           {
             verb: "action.approved",
-            actionId,
-            actorType: "human",
-            actorId: human.userId,
-            payloadSha256: row.payload_sha256,
-            subjectRef: row.subject_ref,
+            ...reviewer,
             body: { decisionId, channel: meta.channel },
           },
           {
             verb: "action.warrant_issued",
-            actionId,
+            ...binding,
             actorType: "system",
             actorId: "action-ledger.approvals",
-            payloadSha256: row.payload_sha256,
-            subjectRef: row.subject_ref,
             body: { warrantId, mode: "human_approved", expiresAt: warrantExp.toISOString() },
           },
         ]);
@@ -1173,11 +1087,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         receipt = await appendReceiptTx(client, {
           orgId,
           verb: "action.declined",
-          actionId,
-          actorType: "human",
-          actorId: human.userId,
-          payloadSha256: row.payload_sha256,
-          subjectRef: row.subject_ref,
+          ...reviewer,
           body: {
             decisionId,
             channel: meta.channel,
@@ -1204,12 +1114,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       actionId,
       status: out.action.status,
     });
-    if (out.demoted) {
-      emitOrgEvent(orgId, "policy.updated", {
-        version: out.demoted.version,
-        reason: out.demoted.reason,
-      });
-    }
+    if (out.demoted) emitOrgEvent(orgId, "policy.updated", out.demoted);
 
     if (out.slackChannel && out.slackTs && cfg.slack) {
       try {
@@ -1366,19 +1271,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
 
     const out = await withOrgTx(cfg.pool, agent.orgId, async (client) => {
       const ts = now();
-      const actionRes = await client.query<ActionRow>(
-        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-        [agent.orgId, actionId],
-      );
-      const actionRow = actionRes.rows[0];
-      if (!actionRow) {
-        throw new ServiceError(404, {
-          code: "action_not_found",
-          message: "Action not found.",
-          retryable: false,
-          next_action: "Verify the action ID and organization scope.",
-        });
-      }
+      const actionRow = await requireActionTx(client, agent.orgId, actionId, "update");
       if (
         actionRow.agent_id !== warrantAgentId ||
         (actionRow.agent_id !== agent.agentId && !agent.scopes.includes("actions:proxy"))
@@ -1445,12 +1338,10 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
 
-      const nextStatus: ActionStatus =
-        input.outcome === "succeeded"
-          ? "succeeded"
-          : input.outcome === "failed"
-            ? "failed"
-            : "outcome_unknown";
+      const nextStatus =
+        input.outcome === "succeeded" || input.outcome === "failed"
+          ? input.outcome
+          : "outcome_unknown";
 
       const completedOutcome = {
         status: input.outcome,
@@ -1466,16 +1357,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         [agent.orgId, actionId, nextStatus, ts, JSON.stringify(completedOutcome)],
       );
       const row = updated.rows[0]!;
-      const verb: ReceiptVerb =
-        input.outcome === "succeeded"
-          ? "action.succeeded"
-          : input.outcome === "failed"
-            ? "action.failed"
-            : "action.outcome_unknown";
-
       const receipt = await appendReceiptTx(client, {
         orgId: agent.orgId,
-        verb,
+        verb: `action.${nextStatus}`,
         actionId,
         actorType: "agent",
         actorId: agent.agentId,
@@ -1506,22 +1390,13 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     actionId: string,
     input: ReconcileActionInput,
   ): Promise<{ action: ActionView; receipt: ReceiptRecord; reconciliationNote: string | null }> {
-    await requireMember(orgId, human, ["owner", "admin", "approver"]);
+    await assertHumanMember(human, orgId, ["owner", "admin", "approver"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
-      const res = await client.query<ActionRow>(
-        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-        [orgId, actionId],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        throw new ServiceError(404, {
-          code: "action_not_found",
-          message: "Action not found.",
-          retryable: false,
-          next_action: "Verify the action ID.",
-        });
-      }
+      const row = await requireActionTx(client, orgId, actionId, "update", {
+        message: "Action not found.",
+        next_action: "Verify the action ID.",
+      });
       if (row.status !== "outcome_unknown") {
         throw new ServiceError(409, {
           code: "not_reconcilable",
@@ -1567,37 +1442,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   ): Promise<{ action: ActionView; warrant?: string; receipts: ReceiptRecord[] }> {
     return withOrgTx(cfg.pool, agent.orgId, async (client) => {
       await sweepOrgTx(client, agent.orgId);
-      const res = await client.query<ActionRow>(
-        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 LIMIT 1`,
-        [agent.orgId, actionId],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        throw new ServiceError(404, {
-          code: "action_not_found",
-          message: "Action not found.",
-          retryable: false,
-          next_action: "Verify the action ID and organization scope.",
-        });
-      }
-      const wRes = await client.query<{
-        id: string;
-        action_id: string;
-        org_id: string;
-        payload_sha256: string;
-        created_at: Date;
-        expires_at: Date;
-        consumed_at: Date | null;
-      }>(
-        `SELECT id, action_id, org_id, payload_sha256, created_at, expires_at, consumed_at
-         FROM al_warrants WHERE org_id = $1 AND action_id = $2 LIMIT 1`,
-        [agent.orgId, actionId],
-      );
-      const rRes = await client.query<ReceiptRow>(
-        `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC`,
-        [agent.orgId, actionId],
-      );
-      const wRow = wRes.rows[0];
+      const row = await requireActionTx(client, agent.orgId, actionId, "read");
+      const wRow = await loadActionWarrantTx(client, agent.orgId, actionId);
+      const receipts = await actionReceiptsTx(client, agent.orgId, actionId);
       let warrant: string | undefined;
       if (
         row.status === "approved" &&
@@ -1617,22 +1464,9 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       return {
         action: rowToAction(row),
         ...(warrant ? { warrant } : {}),
-        receipts: rRes.rows.map(rowToReceipt),
+        receipts,
       };
     });
-  }
-
-  async function assertHumanMember(
-    human: HumanPrincipal,
-    orgId: string,
-    allowedRoles: readonly ("owner" | "admin" | "approver" | "viewer")[] = [
-      "owner",
-      "admin",
-      "approver",
-      "viewer",
-    ],
-  ): Promise<string> {
-    return requireMember(orgId, human, allowedRoles);
   }
 
   async function getActionForHuman(
@@ -1640,27 +1474,12 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     actionId: string,
   ): Promise<{ action: ActionView; receipts: ReceiptRecord[] }> {
-    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
+    await assertHumanMember(human, orgId);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       await sweepOrgTx(client, orgId);
-      const res = await client.query<ActionRow>(
-        `SELECT * FROM al_actions WHERE org_id = $1 AND id = $2 LIMIT 1`,
-        [orgId, actionId],
-      );
-      const row = res.rows[0];
-      if (!row) {
-        throw new ServiceError(404, {
-          code: "action_not_found",
-          message: "Action not found.",
-          retryable: false,
-          next_action: "Verify the action ID and organization scope.",
-        });
-      }
-      const rRes = await client.query<ReceiptRow>(
-        `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC`,
-        [orgId, actionId],
-      );
-      return { action: rowToAction(row), receipts: rRes.rows.map(rowToReceipt) };
+      const row = await requireActionTx(client, orgId, actionId, "read");
+      const receipts = await actionReceiptsTx(client, orgId, actionId);
+      return { action: rowToAction(row), receipts };
     });
   }
 
@@ -1682,7 +1501,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       limit?: number;
     } = {},
   ): Promise<ActionView[]> {
-    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
+    await assertHumanMember(human, orgId);
     const skipSweep =
       (opts.status !== undefined && SWEEP_UNAFFECTED_STATUSES.has(opts.status)) ||
       opts.attestation === "agent_reported";
@@ -1726,12 +1545,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     const errors: ChainVerificationError[] = [];
 
     while (true) {
-      const res = await client.query<ReceiptRow>(
-        `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-        [orgId, afterSeq, BATCH_SIZE],
-      );
-      if (res.rows.length === 0) break;
-      const batch = res.rows.map(rowToReceipt);
+      const batch = await readReceiptsTx(client, orgId, { afterSeq, limit: BATCH_SIZE });
+      if (!batch.length) break;
       const check = verifyReceiptChain(batch, {
         expectedOrgId: orgId,
         startSeq: totalCount + 1,
@@ -1757,23 +1572,24 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     };
   }
 
-  async function listReceipts(
-    orgId: string,
-    opts: { actionId?: string; limit?: number; afterSeq?: number } = {},
-  ): Promise<ReceiptRecord[]> {
-    return withOrgTx(cfg.pool, orgId, async (client) => {
-      const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
-      const res = opts.actionId
-        ? await client.query<ReceiptRow>(
-            `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC LIMIT $3`,
-            [orgId, opts.actionId, limit],
-          )
-        : await client.query<ReceiptRow>(
-            `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-            [orgId, opts.afterSeq ?? 0, limit],
-          );
-      return res.rows.map(rowToReceipt);
-    });
+  type ReceiptPageOptions = { actionId?: string; limit?: number; afterSeq?: number };
+
+  async function readReceiptsTx(client: pg.PoolClient, orgId: string, opts: ReceiptPageOptions) {
+    const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+    const res = opts.actionId
+      ? await client.query<ReceiptRow>(
+          `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC LIMIT $3`,
+          [orgId, opts.actionId, limit],
+        )
+      : await client.query<ReceiptRow>(
+          `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
+          [orgId, opts.afterSeq ?? 0, limit],
+        );
+    return res.rows.map(rowToReceipt);
+  }
+
+  async function listReceipts(orgId: string, opts: ReceiptPageOptions = {}) {
+    return withOrgTx(cfg.pool, orgId, (client) => readReceiptsTx(client, orgId, opts));
   }
 
   /**
@@ -1783,32 +1599,17 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
    */
   async function listReceiptsWithSummary(
     orgId: string,
-    opts: { actionId?: string; limit?: number; afterSeq?: number; verify?: boolean } = {},
+    opts: ReceiptPageOptions & { verify?: boolean } = {},
   ): Promise<{ receipts: ReceiptRecord[]; verification: ChainVerificationResult }> {
     return withOrgTx(cfg.pool, orgId, async (client) => {
-      const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
-      const res = opts.actionId
-        ? await client.query<ReceiptRow>(
-            `SELECT * FROM al_receipts WHERE org_id = $1 AND action_id = $2 ORDER BY seq ASC LIMIT $3`,
-            [orgId, opts.actionId, limit],
-          )
-        : await client.query<ReceiptRow>(
-            `SELECT * FROM al_receipts WHERE org_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-            [orgId, opts.afterSeq ?? 0, limit],
-          );
-      const receipts = res.rows.map(rowToReceipt);
+      const receipts = await readReceiptsTx(client, orgId, opts);
 
       if (opts.verify) {
         const verification = await verifyOrgReceiptsTx(client, orgId);
         return { receipts, verification };
       }
 
-      const head = await client.query<{ seq: string; hash: string }>(
-        `SELECT seq, hash FROM al_receipts WHERE org_id = $1 ORDER BY seq DESC LIMIT 1`,
-        [orgId],
-      );
-      const headRow = head.rows[0];
-      const headSeq = headRow ? Number(headRow.seq) : 0;
+      const { seq: headSeq, hash: headHash } = await receiptHeadTx(client, orgId);
       return {
         receipts,
         verification: {
@@ -1816,7 +1617,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
           count: headSeq,
           orgId,
           headSeq,
-          headHash: headRow?.hash ?? GENESIS_PREV_HASH,
+          headHash,
           errors: [],
         },
       };
@@ -1832,7 +1633,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     input: KillSwitchInput,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human, ["owner", "admin"]);
+    await assertHumanMember(human, orgId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const id = newId("killSwitch");
       await client.query(
@@ -1841,13 +1642,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         [id, orgId, input.scope, input.target ?? null, input.reason, human.userId, now()],
       );
       const receipt = await appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, human.userId),
         verb: "kill_switch.engaged",
-        actionId: null,
-        actorType: "human",
-        actorId: human.userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { switchId: id, scope: input.scope, target: input.target ?? null },
       });
       return { id, receipt };
@@ -1861,7 +1657,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     switchId: string,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human, ["owner", "admin"]);
+    await assertHumanMember(human, orgId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const res = await client.query<{ id: string; scope: string; target: string | null }>(
         `UPDATE al_kill_switches
@@ -1880,13 +1676,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
       const receipt = await appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, human.userId),
         verb: "kill_switch.released",
-        actionId: null,
-        actorType: "human",
-        actorId: human.userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { switchId: row.id, scope: row.scope, target: row.target },
       });
       return { id: row.id, receipt };
@@ -1900,7 +1691,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     rules: PolicyDocument["rules"],
   ): Promise<{ policy: PolicyDocument; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human, ["owner", "admin"]);
+    await assertHumanMember(human, orgId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       await acquirePolicyLockTx(client, orgId);
       const cur = await client.query<{ version: number }>(
@@ -1918,13 +1709,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         [newId("policy"), orgId, nextVersion, JSON.stringify(rules), human.userId, now()],
       );
       const receipt = await appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, human.userId),
         verb: "policy.updated",
-        actionId: null,
-        actorType: "human",
-        actorId: human.userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { policyVersion: nextVersion, ruleCount: rules.length },
       });
       return { policy: { version: nextVersion, rules }, receipt };
@@ -1944,7 +1730,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     agentId: string;
     receipt: ReceiptRecord;
   }> {
-    await requireMember(orgId, human, ["owner", "admin"]);
+    await assertHumanMember(human, orgId, ["owner", "admin"]);
     const id = newId("apiKey");
     const key = generateApiKeyToken(input.env ?? "live");
     const receipt = await withOrgTx(cfg.pool, orgId, async (client) => {
@@ -1954,13 +1740,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         [id, orgId, input.name, input.agentId, key.prefix, key.hash, human.userId],
       );
       return appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, human.userId),
         verb: "api_key.created",
-        actionId: null,
-        actorType: "human",
-        actorId: human.userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { keyId: id, agentId: input.agentId, prefix: key.prefix, name: input.name },
       });
     });
@@ -1972,7 +1753,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     orgId: string,
     keyId: string,
   ): Promise<{ id: string; receipt: ReceiptRecord }> {
-    await requireMember(orgId, human, ["owner", "admin"]);
+    await assertHumanMember(human, orgId, ["owner", "admin"]);
     const out = await withOrgTx(cfg.pool, orgId, async (client) => {
       const res = await client.query<{ id: string; agent_id: string; key_prefix: string }>(
         `UPDATE al_api_keys
@@ -1991,13 +1772,8 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
         });
       }
       const receipt = await appendReceiptTx(client, {
-        orgId,
+        ...controlReceipt(orgId, human.userId),
         verb: "api_key.revoked",
-        actionId: null,
-        actorType: "human",
-        actorId: human.userId,
-        payloadSha256: null,
-        subjectRef: null,
         body: { keyId: row.id, agentId: row.agent_id, prefix: row.key_prefix },
       });
       return { id: row.id, receipt };
@@ -2031,10 +1807,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
   }
 
   async function getControlsForHuman(human: HumanPrincipal, orgId: string) {
-    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
+    await assertHumanMember(human, orgId);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       const policy = await loadActivePolicyTx(client, orgId);
-      const switches = await loadActiveSwitchesTx(client, orgId);
+      const switches = await client.query<ActiveKillSwitchRow>(
+        `SELECT id, scope, target, reason FROM al_kill_switches
+         WHERE org_id = $1 AND released_at IS NULL ORDER BY engaged_at DESC, id DESC`,
+        [orgId],
+      );
       const keys = await client.query<{
         id: string;
         name: string;
@@ -2049,7 +1829,7 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
       );
       return {
         policy,
-        activeSwitches: switches,
+        activeSwitches: switches.rows,
         apiKeys: keys.rows.map((k) => ({
           id: k.id,
           name: k.name,
@@ -2067,19 +1847,14 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
     subjectPepper,
     now,
     rowToAction,
-    rowToReceipt,
-    loadEvalContextTx,
-    loadActivePolicyTx,
-    acquireOrgLedgerAndSpendLockTx,
-    acquirePolicyLockTx,
-    acquireIdempotencyLockTx,
+    ...hookStore,
     appendReceiptTx,
-    requireMember,
+    assertHumanMember,
     emitOrgEvent,
   });
 
   async function getExecutiveBrief(human: HumanPrincipal, orgId: string) {
-    await requireMember(orgId, human, ["owner", "admin", "approver", "viewer"]);
+    await assertHumanMember(human, orgId);
     return withOrgTx(cfg.pool, orgId, async (client) => {
       const policy = await loadActivePolicyTx(client, orgId);
       const counts = await client.query<{ status: string; count: string }>(
@@ -2160,38 +1935,18 @@ export function createActionLedgerService(cfg: ActionLedgerServiceConfig) {
 
   /** Side-effect-free dry-run evaluation (zero DB writes, receipts, Slack posts, or warrants). */
   async function previewAction(agent: AgentPrincipal, input: ProposeActionInput) {
-    const payloadObj = {
-      action: input.action,
-      target: input.target,
-      input: input.input,
-      amountCents: input.amountCents ?? null,
-      currency: input.currency ?? null,
-    };
-    const payloadSha256 = canonicalDigest(DIGEST_DOMAINS.actionPayload, payloadObj);
+    const payloadSha256 = actionDigest(input);
     const hasPositiveAmount = input.amountCents !== undefined && input.amountCents > 0;
     return withOrgTx(cfg.pool, agent.orgId, async (client) => {
-      const { policy, activeSwitches, dailyAutoSpendCents } = await loadEvalContextTx(
-        client,
-        agent.orgId,
-        {
-          includeDailySpend: hasPositiveAmount,
-          nowTs: now(),
-        },
-      );
-      const evaluation = evaluatePolicy({
-        action: input.action,
-        risk: input.risk,
-        agentId: agent.agentId,
-        ...(input.requireApproval ? { requireApproval: true } : {}),
-        ...(input.amountCents !== undefined ? { amountCents: input.amountCents } : {}),
-        dailyAutoSpendCents,
-        policy,
-        activeSwitches,
+      const context = await loadEvalContextTx(client, agent.orgId, {
+        includeDailySpend: hasPositiveAmount,
+        nowTs: now(),
       });
+      const evaluation = evaluateAction(input, agent.agentId, context, input.requireApproval);
       return {
         dryRun: true as const,
         payloadSha256,
-        policyVersion: policy.version,
+        policyVersion: context.policy.version,
         evaluation,
       };
     });

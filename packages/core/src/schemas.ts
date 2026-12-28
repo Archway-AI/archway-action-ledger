@@ -99,33 +99,40 @@ export const ActionOutcomeSchema = z.object({
 });
 export type ActionOutcome = z.infer<typeof ActionOutcomeSchema>;
 
+const actionFields = {
+  /** Dot-namespaced action identifier, e.g. `gorgias.note.add` or `shopify.refund.create`. */
+  action: z
+    .string()
+    .regex(ACTION_NAME_RE, "action must be dot-namespaced lowercase, e.g. cx.note.add"),
+  /** Domain target identifier, e.g. `ticket:48291` or `order:9912`. */
+  target: z.string().min(1).max(256),
+  /** Arbitrary JSON action payload (hashed canonically into `payloadSha256`). */
+  input: z.record(z.string(), z.unknown()),
+  /** Optional customer/subject identifier; hashed into PII-free `subjectRef` in receipts. */
+  subject: z.string().min(1).max(256).optional(),
+  /** Risk tier requested by caller (policy can only tighten, never loosen). */
+  risk: RiskTierSchema.default("standard"),
+};
+const actionDetails = {
+  /** Optional monetary impact in minor units (e.g. cents). Must be paired with `currency`. */
+  amountCents: z.number().int().nonnegative().max(100_000_000_00).optional(),
+  currency: z.string().regex(CURRENCY_RE).optional(),
+  /** Short human-readable summary shown on Slack and Cockpit Decision Cards. */
+  summary: z.string().min(1).max(280).optional(),
+  /** Concise explanation of why the agent proposed this action (shown on Decision Card & Review). */
+  rationale: z.string().min(1).max(2000).optional(),
+  agentName: z.string().min(1).max(120).optional(),
+  runId: z.string().min(1).max(128).optional(),
+  /** Optional pointer to an external execution trace (Eve, OTel, Langfuse, CLI transcript). */
+  trace: TraceRefSchema.optional(),
+};
+
 export const ProposeActionInputSchema = z
   .object({
-    /** Dot-namespaced action identifier, e.g. `gorgias.note.add` or `shopify.refund.create`. */
-    action: z
-      .string()
-      .regex(ACTION_NAME_RE, "action must be dot-namespaced lowercase, e.g. cx.note.add"),
-    /** Domain target identifier, e.g. `ticket:48291` or `order:9912`. */
-    target: z.string().min(1).max(256),
-    /** Arbitrary JSON action payload (hashed canonically into `payloadSha256`). */
-    input: z.record(z.string(), z.unknown()),
-    /** Optional customer/subject identifier; hashed into PII-free `subjectRef` in receipts. */
-    subject: z.string().min(1).max(256).optional(),
-    /** Risk tier requested by caller (policy can only tighten, never loosen). */
-    risk: RiskTierSchema.default("standard"),
+    ...actionFields,
     /** Optional caller-side tighten-only floor forcing human approval even if policy is `auto` (never loosens `deny`). */
     requireApproval: z.boolean().optional(),
-    /** Optional monetary impact in minor units (e.g. cents). Must be paired with `currency`. */
-    amountCents: z.number().int().nonnegative().max(100_000_000_00).optional(),
-    currency: z.string().regex(CURRENCY_RE).optional(),
-    /** Short human-readable summary shown on Slack and Cockpit Decision Cards. */
-    summary: z.string().min(1).max(280).optional(),
-    /** Concise explanation of why the agent proposed this action (shown on Decision Card & Review). */
-    rationale: z.string().min(1).max(2000).optional(),
-    agentName: z.string().min(1).max(120).optional(),
-    runId: z.string().min(1).max(128).optional(),
-    /** Optional pointer to an external execution trace (Eve, OTel, Langfuse, CLI transcript). */
-    trace: TraceRefSchema.optional(),
+    ...actionDetails,
     /** Approval / warrant TTL in seconds (default 900s = 15m, max 7d). */
     expiresInSeconds: z.number().int().min(30).max(604_800).optional(),
   })
@@ -138,24 +145,8 @@ export type ProposeActionInput = z.infer<typeof ProposeActionInputSchema>;
 
 export const RecordActionInputSchema = z
   .object({
-    /** Dot-namespaced action identifier, e.g. `claude.bash.exec` or `gorgias.reply.send`. */
-    action: z
-      .string()
-      .regex(ACTION_NAME_RE, "action must be dot-namespaced lowercase, e.g. cx.note.add"),
-    /** Domain target identifier, e.g. `ticket:48291` or `repo:app`. */
-    target: z.string().min(1).max(256),
-    /** Arbitrary JSON action payload (hashed canonically into `payloadSha256`). */
-    input: z.record(z.string(), z.unknown()),
-    /** Optional customer/subject identifier; hashed into PII-free `subjectRef` in receipts. */
-    subject: z.string().min(1).max(256).optional(),
-    risk: RiskTierSchema.default("standard"),
-    amountCents: z.number().int().nonnegative().max(100_000_000_00).optional(),
-    currency: z.string().regex(CURRENCY_RE).optional(),
-    summary: z.string().min(1).max(280).optional(),
-    rationale: z.string().min(1).max(2000).optional(),
-    agentName: z.string().min(1).max(120).optional(),
-    runId: z.string().min(1).max(128).optional(),
-    trace: TraceRefSchema.optional(),
+    ...actionFields,
+    ...actionDetails,
     outcome: ActionOutcomeSchema.optional(),
   })
   .refine(
