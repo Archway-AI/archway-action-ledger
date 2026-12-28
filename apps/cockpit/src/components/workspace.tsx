@@ -1,4 +1,5 @@
 "use client";
+import * as UI from "@archwayai/ui/ui";
 import { agentResult, violationLabel } from "../lib/format";
 import { TriangleAlert } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -13,17 +14,6 @@ import {
   type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import {
-  Button,
-  Badge,
-  EmptyState,
-  DataTable,
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from "@archwayai/ui/ui";
 import { usePhoneLayout } from "./panel";
 import { useWriteLock } from "../lib/use-write-lock";
 import {
@@ -119,14 +109,26 @@ export const Workspace = createContext<{
 export function useWorkspace() {
   return useContext(Workspace)!;
 }
-export function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function Notice({
+  children,
+  action,
+  muted,
+}: {
+  children: ReactNode;
+  action?: ReactNode;
+  muted?: boolean;
+}) {
   return (
     <div
       role="alert"
       className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line bg-ds-rail px-4 py-3"
     >
-      <TriangleAlert size={16} aria-hidden className="shrink-0 text-ds-muted" />
-      <span className="min-w-0 flex-1 text-[0.8125rem] leading-[1.125rem] text-ds-muted [&_strong]:text-sm [&_strong]:font-medium [&_strong]:text-ds-foreground">
+      <TriangleAlert
+        size={16}
+        aria-hidden
+        className={muted ? "shrink-0 text-ds-muted" : "shrink-0 text-ds-danger"}
+      />
+      <span className="max-sm:basis-[calc(100%-1.5rem)] [&_strong]:mr-1.5 min-w-0 flex-1 text-[0.8125rem] leading-[1.125rem] text-ds-muted [&_strong]:text-sm [&_strong]:font-medium [&_strong]:text-ds-foreground">
         {children}
       </span>
       {action}
@@ -161,7 +163,7 @@ export function LoadFailure({
   className?: string;
 }) {
   return (
-    <EmptyState
+    <UI.EmptyState
       className={className}
       role="alert"
       icon={<TriangleAlert />}
@@ -179,7 +181,7 @@ export function LoadFailure({
 export function Success({ message }: { message: string }) {
   return message ? (
     <p role="status">
-      <Badge tone="ok">{message}</Badge>
+      <UI.Badge tone="ok">{message}</UI.Badge>
     </p>
   ) : null;
 }
@@ -195,20 +197,21 @@ export function agentOptions(rows: CockpitAction[], actions: CockpitAction[]) {
 export function Load({
   resource,
 }: {
-  resource: { data: unknown; error: string; refresh: () => void };
+  resource: { data: unknown; error: string; issue?: string | undefined; refresh: () => void };
 }) {
   return resource.error ? (
     <Notice
+      muted={resource.issue === "slow"}
       action={
-        <Button size="sm" onClick={resource.refresh}>
+        <UI.Button size="sm" onClick={resource.refresh}>
           Try again
-        </Button>
+        </UI.Button>
       }
     >
       {resource.error} {resource.data != null && "Showing the last successful read."}
     </Notice>
   ) : !resource.data ? (
-    <DataTable<string>
+    <UI.DataTable<string>
       label="Loading"
       state="loading"
       rows={[]}
@@ -248,13 +251,13 @@ export function Confirm({
 }) {
   const [trigger] = useState(() => document.activeElement);
   return (
-    <Dialog
+    <UI.Dialog
       open
       onOpenChange={(v) => {
         if (!v && !busy) onCancel();
       }}
     >
-      <DialogContent
+      <UI.DialogContent
         onCloseAutoFocus={(e) => {
           if (trigger instanceof HTMLElement && trigger.isConnected) {
             e.preventDefault();
@@ -262,8 +265,8 @@ export function Confirm({
           }
         }}
       >
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{children}</DialogDescription>
+        <UI.DialogTitle>{title}</UI.DialogTitle>
+        <UI.DialogDescription className="mt-2">{children}</UI.DialogDescription>
         {details}
         {error && (
           <p
@@ -273,20 +276,20 @@ export function Confirm({
             {error}
           </p>
         )}
-        <DialogFooter>
-          <Button disabled={busy} onClick={onCancel}>
+        <UI.DialogFooter>
+          <UI.Button disabled={busy} onClick={onCancel}>
             Cancel
-          </Button>
-          <Button
+          </UI.Button>
+          <UI.Button
             variant={danger ? "danger" : "primary"}
             disabled={busy || !!blocked}
             onClick={onConfirm}
           >
             {confirmLabel}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </UI.Button>
+        </UI.DialogFooter>
+      </UI.DialogContent>
+    </UI.Dialog>
   );
 }
 export function matches(q: string, ...fields: unknown[]) {
@@ -346,7 +349,7 @@ export function words(s: string) {
 export function violationBadge(outcome: unknown) {
   return (
     <span className="violation grid text-ds-foreground text-[0.8125rem] leading-[1.125rem] whitespace-normal">
-      <Badge tone="warn">{violationLabel}</Badge>
+      <UI.Badge tone="warn">{violationLabel}</UI.Badge>
       {outcome ? <span>{agentResult(outcome)}</span> : null}
     </span>
   );
@@ -579,18 +582,18 @@ export function useGuard(dirty: boolean, description = "Your changes will not be
     if (el instanceof HTMLElement) requestAnimationFrame(() => el.focus());
   };
   return (
-    <Dialog
+    <UI.Dialog
       open
       onOpenChange={(open) => {
         if (!open) stay();
       }}
     >
-      <DialogContent>
-        <DialogTitle>Leave without saving?</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-        <DialogFooter>
-          <Button onClick={stay}>Stay</Button>
-          <Button
+      <UI.DialogContent>
+        <UI.DialogTitle>Leave without saving?</UI.DialogTitle>
+        <UI.DialogDescription>{description}</UI.DialogDescription>
+        <UI.DialogFooter>
+          <UI.Button onClick={stay}>Stay</UI.Button>
+          <UI.Button
             variant="primary"
             onClick={() => {
               setPending(undefined);
@@ -598,10 +601,10 @@ export function useGuard(dirty: boolean, description = "Your changes will not be
             }}
           >
             Leave
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </UI.Button>
+        </UI.DialogFooter>
+      </UI.DialogContent>
+    </UI.Dialog>
   );
 }
 
@@ -624,10 +627,11 @@ export function RefreshNotice({
 }) {
   return (
     <Notice
+      muted={resource.issue === "slow"}
       action={
-        <Button size="sm" onClick={resource.refresh}>
+        <UI.Button size="sm" onClick={resource.refresh}>
           Try again
-        </Button>
+        </UI.Button>
       }
     >
       <strong>{resource.issue === "slow" ? "Still loading" : title}</strong>{" "}

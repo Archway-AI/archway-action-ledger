@@ -4,16 +4,7 @@ import { PageActions } from "@archwayai/ui/frame";
 import { ruleModes } from "../../lib/format";
 import { DataTable, Disclosure, Textarea, Button } from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
-import {
-  Notice,
-  Success,
-  useWorkspace,
-  useGuard,
-  useMutation,
-  useParam,
-  mayManage,
-  words,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 type Rules = ControlsResponse["policy"]["rules"];
 function ruleLabel(action: string) {
   return action === "*"
@@ -21,8 +12,8 @@ function ruleLabel(action: string) {
     : action === "refund"
       ? "Refund an order"
       : action.endsWith(".*")
-        ? "All " + words(action.slice(0, -2)).toLowerCase() + " actions"
-        : words(action);
+        ? "All " + workspace.words(action.slice(0, -2)).toLowerCase() + " actions"
+        : workspace.words(action);
 }
 function limits(r: Rules[number]) {
   if (r.mode !== "auto") return "Does not run automatically";
@@ -39,18 +30,18 @@ function limits(r: Rules[number]) {
   );
 }
 export default function RulesPage() {
-  const { org, controls } = useWorkspace();
+  const { org, controls } = workspace.useWorkspace();
   const editor = useRef<HTMLTextAreaElement>(null);
-  const { busy, message, error, run, setError } = useMutation();
-  const [pattern, focus] = useParam("rule");
+  const { busy, message, error, run, setError } = workspace.useMutation();
+  const [pattern, focus] = workspace.useParam("rule");
   const [draft, setDraft] = useState<{ text: string; version: number }>();
   const rules = controls.data?.policy.rules;
   const saved = JSON.stringify(rules, null, 2);
   const dirty = !!draft && draft.text !== saved;
   const stale = dirty && draft.version !== controls.data?.policy.version;
-  const leaveDialog = useGuard(dirty);
+  const leaveDialog = workspace.useGuard(dirty);
   if (!rules) return null;
-  const can = mayManage(org);
+  const can = workspace.mayManage(org);
   const rows = rules
     .map((r, i) => ({ ...r, id: String(i) }))
     .filter((r) => !pattern || r.action === pattern);
@@ -87,7 +78,7 @@ export default function RulesPage() {
           </Button>
         </PageActions>
       )}
-      <Success message={message} />
+      <workspace.Success message={message} />
 
       {!can && (
         <p className="text-[0.8125rem] text-ds-muted">
@@ -95,7 +86,7 @@ export default function RulesPage() {
         </p>
       )}
       {stale && (
-        <Notice
+        <workspace.Notice
           action={
             <Button
               onClick={() => {
@@ -113,7 +104,7 @@ export default function RulesPage() {
         >
           <strong>The rules changed while you were editing.</strong> Copy your draft before
           discarding it.
-        </Notice>
+        </workspace.Notice>
       )}
 
       {pattern && (
@@ -143,7 +134,7 @@ export default function RulesPage() {
             id: "mode",
             label: "Rule",
             cell: (r) => (
-              <span className="max-sm:text-[0.8125rem] max-sm:text-ds-muted">
+              <span className="max-sm:text-[0.8125rem] max-sm:text-ds-muted max-sm:before:mr-1.5 max-sm:before:inline-block max-sm:before:size-1.5 max-sm:before:rounded-full max-sm:before:bg-ds-dim">
                 {ruleModes[r.mode] ?? r.mode}
               </span>
             ),
@@ -155,7 +146,7 @@ export default function RulesPage() {
             cell: (r) => (
               <>
                 <span className="narrow">Risk: </span>
-                {r.minRisk ? words(r.minRisk) : "Use the reported risk"}
+                {r.minRisk ? workspace.words(r.minRisk) : "Use the reported risk"}
               </>
             ),
             phone: "secondary",
@@ -180,7 +171,7 @@ export default function RulesPage() {
               ref={editor}
               aria-invalid={!!error}
               className="font-mono bg-ds-selected text-xs leading-5 mt-2"
-              rows={14}
+              rows={error ? Math.min(14, (draft?.text ?? saved).split("\n").length) : 14}
               readOnly={!can || busy}
               value={draft?.text ?? saved}
               onChange={(e) =>

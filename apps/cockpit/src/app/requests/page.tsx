@@ -2,7 +2,7 @@
 import { ListFilter } from "../../components/list-filter";
 import { TableName } from "../../components/table-name";
 import { matchingPolicyRule } from "../../../../../packages/core/src/policy";
-import { Panel } from "../../components/panel";
+import { Panel, usePhoneLayout } from "../../components/panel";
 import { Eye, TriangleAlert, Search } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { PageActions } from "@archwayai/ui/frame";
@@ -44,28 +44,7 @@ import {
   amount,
 } from "../../lib/impact-preview";
 import { withOrgParam } from "../../lib/org-selection";
-import {
-  actorName,
-  matches,
-  agentOptions,
-  mayManage,
-  useGuard,
-  requestLeave,
-  agentLabel,
-  useWorkspace,
-  usePageRead,
-  Load,
-  LoadingLine,
-  RefreshNotice,
-  Notice,
-  Confirm,
-  useResource,
-  useRecordParam,
-  date,
-  words,
-  label,
-  violationBadge,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 import Link from "next/link";
 import { useWriteLock } from "../../lib/use-write-lock";
 import { conflictText, decision, type Conflict } from "./decision";
@@ -115,9 +94,9 @@ function waiting(iso: string) {
   return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
 }
 export default function RequestsPage() {
-  const { org, requests, user } = useWorkspace();
+  const { org, requests, user } = workspace.useWorkspace();
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
-  const [id, select, remember] = useRecordParam("action");
+  const [id, select, remember] = workspace.useRecordParam("action");
   const [toast, notify] = useState("");
   useEffect(() => {
     if (toast) {
@@ -126,7 +105,7 @@ export default function RequestsPage() {
     }
   }, [toast]);
   const [live, setLive] = useState(false);
-  const { notice, retry } = usePageRead(requests);
+  const { notice, retry } = workspace.usePageRead(requests);
   const load = requests.refresh;
   useEffect(() => {
     const sync = () => {
@@ -197,9 +176,9 @@ export default function RequestsPage() {
   const visible = pending.filter(
     (a) =>
       (!agent || a.agentId === agent) &&
-      matches(
+      workspace.matches(
         query,
-        label(a),
+        workspace.label(a),
         a.target,
         a.action,
         a.agentName,
@@ -213,7 +192,7 @@ export default function RequestsPage() {
   const alerts = actions.filter((a) => a.policyViolation);
   const previewPending = requests.data?.pendingFull && !query && !agent && !expanded.pending;
   function openRequest(a: CockpitAction) {
-    if (a.id !== id) requestLeave(() => select(a.id));
+    if (a.id !== id) workspace.requestLeave(() => select(a.id));
   }
   function attentionTable(kind: "alerts" | "unknown") {
     const isAlert = kind === "alerts";
@@ -225,10 +204,7 @@ export default function RequestsPage() {
       <>
         {rows.length > 0 && (
           <>
-            <h2>
-              {title}
-              {!full && " · " + rows.length}
-            </h2>
+            <h2>{title}</h2>
             <DataTable
               label={isAlert ? "Alerts" : "Unknown results"}
               rows={preview ? rows.slice(0, 1) : rows}
@@ -237,19 +213,19 @@ export default function RequestsPage() {
                 {
                   id: "what",
                   label: "What",
-                  cell: (a) => <span className="font-medium">{label(a)}</span>,
+                  cell: (a) => <span className="font-medium">{workspace.label(a)}</span>,
                   detail: (a) =>
                     isAlert ? (
                       <>
                         {fmt.reported(a)
-                          ? violationBadge(a.outcome?.status)
+                          ? workspace.violationBadge(a.outcome?.status)
                           : fmt.humanizeStatus(fmt.actionStatus(a)) + " at "}
-                        {date(a.createdAt)}. {fmt.alertDescription(a)}
+                        {workspace.date(a.createdAt)}. {fmt.alertDescription(a)}
                       </>
                     ) : (
                       "No result reported. " +
                       (Number.isFinite(Date.parse(a.createdAt))
-                        ? "Started at " + date(a.createdAt) + ". "
+                        ? "Started at " + workspace.date(a.createdAt) + ". "
                         : "Start time not known. ") +
                       [a.target, amount(a)].filter(Boolean).join(" · ")
                     ),
@@ -257,7 +233,7 @@ export default function RequestsPage() {
                 {
                   id: "from",
                   label: "From",
-                  cell: (a) => <TableName>{agentLabel(a, actions)}</TableName>,
+                  cell: (a) => <TableName>{workspace.agentLabel(a, actions)}</TableName>,
                 },
               ]}
               rowActions={(a) =>
@@ -288,7 +264,7 @@ export default function RequestsPage() {
   const conflict = conflicts.find((c) => c.action.id === id);
   const rereading = !!conflict?.reread;
   const needsRecord = !!id && (!active || rereading);
-  const record = useResource(
+  const record = workspace.useResource(
     useCallback(async () => {
       if (!needsRecord) return null;
       const result = await cockpitApi.getAction(org.id, id);
@@ -348,8 +324,11 @@ export default function RequestsPage() {
     <div onClickCapture={remember} className={attentionOnly ? "stack attention-only" : "stack"}>
       {notice}
       {toast && (
-        <div className="fixed inset-x-4 bottom-5 z-50 flex justify-center">
-          <Toast title={toast} />
+        <div className="flex justify-center sm:fixed sm:inset-x-4 sm:bottom-5 sm:z-50">
+          <Toast
+            className="max-w-96 [&_.font-medium]:text-[0.8125rem] [&_.font-medium]:leading-[1.125rem] [&_.font-medium]:font-normal"
+            title={toast}
+          />
         </div>
       )}
       <PageActions>
@@ -359,7 +338,7 @@ export default function RequestsPage() {
             variant={action ? "secondary" : "primary"}
             disabled={!next}
             onClick={() => {
-              if (next) requestLeave(() => select(next.id));
+              if (next) workspace.requestLeave(() => select(next.id));
             }}
           >
             Review next
@@ -370,7 +349,7 @@ export default function RequestsPage() {
         conflicts
           .filter((c) => !c.dismissed)
           .map((value) => (
-            <Notice
+            <workspace.Notice
               key={value.action.id}
               action={
                 <Button size="sm" onClick={() => select(value.action.id)}>
@@ -380,20 +359,22 @@ export default function RequestsPage() {
             >
               {value.error?.code === "payload_digest_mismatch" ? (
                 <>
-                  <strong>{words(fmt.actionObject(value.action.action))} request changed</strong>{" "}
+                  <strong>
+                    {workspace.words(fmt.actionObject(value.action.action))} request changed
+                  </strong>{" "}
                   Read the request again before you decide.
                 </>
               ) : (
                 <>
-                  <strong>{label(value.action)}</strong> {conflictText(value)}
+                  <strong>{workspace.label(value.action)}</strong> {conflictText(value)}
                 </>
               )}
-            </Notice>
+            </workspace.Notice>
           ))}
       {id && !action && conflict && warning(conflict)}
 
       {requests.error && requests.data && (
-        <RefreshNotice
+        <workspace.RefreshNotice
           resource={requests}
           title="Could not refresh requests"
           detail="Showing the last loaded requests."
@@ -402,7 +383,8 @@ export default function RequestsPage() {
       {needsRecord &&
         (!action || record.error) &&
         (record.error ? (
-          <Notice
+          <workspace.Notice
+            muted={record.issue === "slow"}
             action={
               <div className="flex flex-wrap justify-end gap-2 max-sm:basis-full">
                 <Button size="sm" onClick={record.refresh}>
@@ -422,13 +404,13 @@ export default function RequestsPage() {
                 ? "Request not found. Check the address and organization."
                 : record.error}
             </span>
-          </Notice>
+          </workspace.Notice>
         ) : (
-          <LoadingLine>Loading request</LoadingLine>
+          <workspace.LoadingLine>Loading request</workspace.LoadingLine>
         ))}
       {(alerts.length > 0 || unknown.length > 0) && (
         <div className="attention-notice flex items-center gap-2 rounded-md border border-ds-line px-3 py-2">
-          <TriangleAlert size={16} className="shrink-0" />
+          <TriangleAlert size={16} className="shrink-0 text-ds-warning" />
           <span className="grow">
             Needs a check ·{" "}
             {[
@@ -444,7 +426,7 @@ export default function RequestsPage() {
               .join(", ")}
           </span>
           <button
-            className="underline text-[0.8125rem] font-medium text-ds-muted"
+            className="shrink-0 underline text-[0.8125rem] font-medium text-ds-muted"
             onClick={() => document.getElementById("attention")?.focus()}
           >
             See below
@@ -463,7 +445,7 @@ export default function RequestsPage() {
             label: "From",
             value: agent,
             onValueChange: filter,
-            options: agentOptions(pending, actions),
+            options: workspace.agentOptions(pending, actions),
           }}
         />
       )}
@@ -485,7 +467,7 @@ export default function RequestsPage() {
       ) : pending.length && !visible.length ? (
         <EmptyState
           icon={<Search />}
-          className="md:pt-9"
+          className="md:pt-[5.75rem]"
           title={query.trim() ? `No request matches “${query.trim()}”` : "No matching requests"}
           description="Search checks the requests loaded here."
           secondaryLabel="Clear search"
@@ -499,8 +481,8 @@ export default function RequestsPage() {
           className={attentionOnly ? "py-4! min-h-0!" : undefined}
           title="No requests waiting"
           description="Requests that need your approval will appear here."
-          primaryLabel={mayManage(org) ? "Create a key" : undefined}
-          primaryHref={mayManage(org) ? withOrgParam("/agents?new=1", org.id) : undefined}
+          primaryLabel={workspace.mayManage(org) ? "Create a key" : undefined}
+          primaryHref={workspace.mayManage(org) ? withOrgParam("/agents?new=1", org.id) : undefined}
           secondaryLabel="See the rules"
           secondaryHref={withOrgParam("/rules", org.id)}
         />
@@ -510,7 +492,7 @@ export default function RequestsPage() {
           loadingRows={4}
           rows={previewPending ? visible.slice(0, 4) : visible}
           rowId={(a) => a.id}
-          rowLabel={label}
+          rowLabel={workspace.label}
           currentId={id}
           onOpen={openRequest}
           state={
@@ -529,7 +511,7 @@ export default function RequestsPage() {
               id: "request",
               label: "Request",
               width: "48%",
-              cell: label,
+              cell: workspace.label,
               detail: (a) => [a.target, amount(a)].filter(Boolean).join(" · "),
               phone: "primary",
             },
@@ -548,7 +530,7 @@ export default function RequestsPage() {
               label: "From",
               cell: (a) => (
                 <>
-                  <TableName>{agentLabel(a, actions)}</TableName>
+                  <TableName>{workspace.agentLabel(a, actions)}</TableName>
                   <span className="narrow">
                     {" "}
                     · {a.target} {amount(a)}
@@ -617,7 +599,7 @@ function Details({
   decided?: boolean;
   decider?: string | undefined;
 }) {
-  const { controls, org } = useWorkspace();
+  const { controls, org } = workspace.useWorkspace();
   const pattern = controls.data && matchingPolicyRule(controls.data.policy, a.action)?.action;
   const rulePath = pattern ? "/rules?rule=" + encodeURIComponent(pattern) : "/rules";
   const source = fmt.reported(a) ? "Reported by" : "Asked by";
@@ -635,12 +617,15 @@ function Details({
             ? [{ label: "Store", value: a.input["storeName"] }]
             : []),
           ...(a.status === "outcome_unknown" ? [{ label: "About", value: a.target }] : []),
-          { label: source, value: (a.agentName || a.agentId) + " · " + date(a.createdAt) },
+          {
+            label: source,
+            value: (a.agentName || a.agentId) + " · " + workspace.date(a.createdAt),
+          },
           ...(decider ? [{ label: "Decided by", value: decider }] : []),
           ...(decided ? [{ label: "Changes", value: a.outcome?.summary || "Not known" }] : []),
           { label: "Risk", value: fmt.humanizeRisk(a.risk) },
           ...(a.status === "pending_approval"
-            ? [{ label: "Approval expires", value: date(a.expiresAt) }]
+            ? [{ label: "Approval expires", value: workspace.date(a.expiresAt) }]
             : []),
         ]}
       />
@@ -652,7 +637,7 @@ function Details({
         )
         .map(([key, value]) => (
           <p key={key} className="whitespace-pre-wrap">
-            <strong>{words(key)}</strong>
+            <strong>{workspace.words(key)}</strong>
             <br />
             {String(value)}
           </p>
@@ -672,7 +657,7 @@ function Details({
           {fmt.humanizeStatus(a.outcome.status)} {!decided && a.outcome.summary}
         </p>
       )}
-      {!decided && a.input["impactPreview"] != null && mayManage(org) && (
+      {!decided && a.input["impactPreview"] != null && workspace.mayManage(org) && (
         <Link
           className="underline"
           href={withOrgParam("/stops?pause=" + encodeURIComponent(a.agentId), org.id)}
@@ -693,7 +678,7 @@ function historyEvent(r: CockpitReceipt, actor: string) {
   if (fmt.reportedReceipt(r))
     return (
       <>
-        {violationBadge(r.body["outcomeStatus"])}
+        {workspace.violationBadge(r.body["outcomeStatus"])}
         {actor}
       </>
     );
@@ -711,8 +696,8 @@ function historyEvent(r: CockpitReceipt, actor: string) {
 }
 
 function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
-  const { org } = useWorkspace();
-  const check = useResource(
+  const { org } = workspace.useWorkspace();
+  const check = workspace.useResource(
     useCallback(
       () =>
         cockpitApi.listReceipts(org.id, {
@@ -733,8 +718,8 @@ function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
     event.seq === receipt.seq &&
     event.hash === receipt.hash;
   const href = withOrgParam("/ledger?receipt=" + receipt.seq, org.id);
-  if (check.error) return <Load resource={check} />;
-  if (!verification) return <LoadingLine>Checking receipt</LoadingLine>;
+  if (check.error) return <workspace.Load resource={check} />;
+  if (!verification) return <workspace.LoadingLine>Checking receipt</workspace.LoadingLine>;
   if (!verification.ok || !matchesEvent || receipt.seq > verification.headSeq) {
     return (
       <div role="alert">
@@ -771,7 +756,8 @@ function ReceiptCheck({ receipt }: { receipt: CockpitReceipt }) {
 }
 
 function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[] }) {
-  const { user } = useWorkspace();
+  const { user } = workspace.useWorkspace();
+  const phoneExpired = usePhoneLayout() && a.status === "expired";
   const latest = receipts.at(-1);
   const decisionEvent = receipts.findLast((r) =>
     ["action.approved", "action.declined", "action.reconciled"].includes(r.verb),
@@ -784,10 +770,10 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
   return (
     <div className="stack">
       <PageActions
-        title={label(a)}
+        title={phoneExpired ? "Approvals" : workspace.label(a)}
         titleBadge={
-          fmt.reported(a) ? (
-            violationBadge(a.outcome?.status)
+          phoneExpired ? undefined : fmt.reported(a) ? (
+            workspace.violationBadge(a.outcome?.status)
           ) : (
             <Badge tone={fmt.statusBadgeTone(status)}>{fmt.humanizeStatus(status)}</Badge>
           )
@@ -797,6 +783,13 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
         <RouteButton href={withOrgParam("/ledger", a.orgId)}>View receipts</RouteButton>
       </PageActions>
 
+      {phoneExpired && (
+        <div className="grid gap-1">
+          <Badge tone="idle">Expired</Badge>
+          <strong>{workspace.label(a)}</strong>
+          <span className="text-[0.8125rem] text-ds-muted">{a.target}</span>
+        </div>
+      )}
       <div
         aria-label="Focused action"
         className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] items-start"
@@ -807,7 +800,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
               <Details
                 a={a}
                 decided
-                decider={decisionEvent ? actorName(decisionEvent, user, [a]) : undefined}
+                decider={decisionEvent ? workspace.actorName(decisionEvent, user, [a]) : undefined}
               />
             </CardContent>
           </Card>
@@ -857,7 +850,7 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
                 >
                   <div>
                     <div className={fmt.reportedReceipt(r) ? undefined : historyDot}>
-                      {historyEvent(r, actorName(r, user, [a]))}
+                      {historyEvent(r, workspace.actorName(r, user, [a]))}
                     </div>
                     <div className="pl-3 text-[0.8125rem] text-ds-muted">
                       {[
@@ -868,14 +861,14 @@ function Decided({ a, receipts }: { a: CockpitAction; receipts: CockpitReceipt[]
                             ? "In Action Ledger"
                             : null,
                         ...fmt.humanizeReceiptDetails(r.verb, r.body),
-                        "Receipt " + r.seq,
+                        r.verb === "action.warrant_issued" ? "One use" : "Receipt " + r.seq,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
                     </div>
                   </div>
                   <time className="self-start whitespace-nowrap text-[0.8125rem] text-ds-dim">
-                    {date(r.createdAt)}
+                    {workspace.date(r.createdAt)}
                   </time>
                 </Link>
               ))}
@@ -912,7 +905,7 @@ function Review({
   close: () => void;
   saved: (s: string) => void;
 }) {
-  const { org, controls, requests } = useWorkspace();
+  const { org, controls, requests } = workspace.useWorkspace();
   const lock = useWriteLock();
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState<DeclineReasonCode>("missing_business_rule");
@@ -940,7 +933,7 @@ function Review({
   );
   const longRef = ref.trim().length > 256;
   const dirty = !!(note || ref || reason !== "missing_business_rule");
-  const leaveDialog = useGuard(
+  const leaveDialog = workspace.useGuard(
     dirty,
     declining
       ? "The reason and note on this " + fmt.actionObject(a.action) + " are not saved."
@@ -971,7 +964,7 @@ function Review({
       ? amount(a) + (recipient(a) === a.target ? " on " : " to ") + recipient(a)
       : null;
   const approve = "Approve " + object;
-  const next = `Approval lets ${agentLabel(a, requests.data?.actions ?? [])} attempt this ${object} once. Check Activity for the result. It can run immediately after approval.`;
+  const next = `Approval lets ${workspace.agentLabel(a, requests.data?.actions ?? [])} attempt this ${object} once. Check Activity for the result. It can run immediately after approval.`;
   const title =
     choice === "approve"
       ? approve
@@ -1008,7 +1001,7 @@ function Review({
       saved(
         choice === "approve" && object === "refund" && response.action.status === "approved"
           ? "Refund approved · " + [recipient(a), amount(a)].filter(Boolean).join(", ")
-          : label(a) +
+          : workspace.label(a) +
               " · " +
               fmt.humanizeStatus(
                 choice === "decline" && response.action.status === "denied"
@@ -1047,14 +1040,10 @@ function Review({
       phonePage
       recordKey={a.id}
       title={
-        declining
-          ? "Decline the " + object
-          : object === "refund" && amount(a)
-            ? "Refund " + amount(a)
-            : label(a)
+        declining ? "Decline the " + object : refund ? "Refund " + amount(a) : workspace.label(a)
       }
       onClose={() => {
-        if (!busy) requestLeave(close);
+        if (!busy) workspace.requestLeave(close);
       }}
       footer={
         stale ? (
@@ -1065,7 +1054,7 @@ function Review({
           <div className="flex w-full justify-end gap-2">
             <Button
               onClick={() => {
-                requestLeave(() => {
+                workspace.requestLeave(() => {
                   setNote("");
                   setReason("missing_business_rule");
                   setDeclining(false);
@@ -1179,12 +1168,12 @@ function Review({
         )}
         {pauseConflict && warning}
         {paused && pending && !(pauseConflict && warning) && (
-          <Notice>
+          <workspace.Notice muted>
             <strong>Approval paused.</strong> {paused.reason}
-          </Notice>
+          </workspace.Notice>
         )}
         {error && (
-          <Notice
+          <workspace.Notice
             action={
               <button
                 className="basis-full text-right text-[0.8125rem] font-medium text-ds-muted underline"
@@ -1195,7 +1184,7 @@ function Review({
             }
           >
             {fmt.formatSentence(error)}
-          </Notice>
+          </workspace.Notice>
         )}
         {!declining && (
           <Disclosure summary="For developers">
@@ -1203,10 +1192,10 @@ function Review({
           </Disclosure>
         )}
         {choice && (
-          <Confirm
+          <workspace.Confirm
             title={
-              choice === "approve" && object === "refund" && amount(a)
-                ? "Refund " + amount(a) + " on " + a.target + "?"
+              choice === "approve" && refund
+                ? "Refund " + refund + "?"
                 : choice === "decline"
                   ? "Decline the " + object + "?"
                   : title + "?"
@@ -1223,7 +1212,10 @@ function Review({
               refund + " is not sent. This stops the request for " + a.target + "."
             ) : (
               <>
-                {[label(a), a.target, amount(a)].filter(Boolean).join(" · ")}.{" "}
+                {[workspace.label(a), a.target, choice === "approve" && refund ? null : amount(a)]
+                  .filter(Boolean)
+                  .join(" · ")}
+                .{" "}
                 {choice === "approve"
                   ? next
                   : choice === "decline"
@@ -1231,7 +1223,7 @@ function Review({
                     : "This records what happened. It does not run the action."}
               </>
             )}
-          </Confirm>
+          </workspace.Confirm>
         )}
       </div>
     </Panel>

@@ -1,51 +1,30 @@
 "use client";
+import * as UI from "@archwayai/ui/ui";
 import { TableName } from "../../components/table-name";
-import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogFooter,
-  DialogDescription,
-  Disclosure,
-} from "@archwayai/ui/ui";
 import { Panel, usePhoneLayout } from "../../components/panel";
 import { useState, type ReactNode } from "react";
 import { PageActions } from "@archwayai/ui/frame";
-import { DataTable, Input, Button, Badge, RadioGroup, SecretOnce } from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
-import {
-  Confirm,
-  Success,
-  useWorkspace,
-  agentName,
-  knownAgents,
-  useMutation,
-  mayManage,
-  useParam,
-  useRecordParam,
-  date,
-  useGuard,
-  requestLeave,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 export default function AgentsPage() {
-  const { org, controls, requests } = useWorkspace();
-  const display = (id: string) => agentName(id, requests.data?.actions ?? []);
-  const { run, busy, error, message, setError } = useMutation();
-  const [agent, filter] = useParam("agent");
-  const [adding, add, remember] = useRecordParam("new");
+  const { org, controls, requests } = workspace.useWorkspace();
+  const display = (id: string) => workspace.agentName(id, requests.data?.actions ?? []);
+  const { run, busy, error, message, setError } = workspace.useMutation();
+  const [agent, filter] = workspace.useParam("agent");
+  const [adding, add, remember] = workspace.useRecordParam("new");
   const [name, setName] = useState("");
   const [id, setId] = useState("");
   const [env, setEnv] = useState<"dev" | "live">("dev");
   const [secret, setSecret] = useState("");
   const [revoke, setRevoke] = useState<ControlsResponse["apiKeys"][number]>();
   const dirty = !!adding && (!!name || id !== "" || env !== "dev");
-  const leaveDialog = useGuard(dirty);
+  const leaveDialog = workspace.useGuard(dirty);
   const keys = controls.data?.apiKeys;
   if (!keys || !controls.data) return null;
-  const agents = knownAgents(controls.data, requests.data?.actions ?? []).filter(
-    (agentId) => !agent || agentId === agent,
-  );
-  const can = mayManage(org);
+  const agents = workspace
+    .knownAgents(controls.data, requests.data?.actions ?? [])
+    .filter((agentId) => !agent || agentId === agent);
+  const can = workspace.mayManage(org);
   const rows = keys.filter((k) => !agent || k.agentId === agent);
   function close() {
     add("");
@@ -55,36 +34,36 @@ export default function AgentsPage() {
     setError("");
   }
   function cancel() {
-    if (!busy) requestLeave(close);
+    if (!busy) workspace.requestLeave(close);
   }
   return (
     <div className="stack" data-unsaved={dirty}>
       {leaveDialog}
       {can ? (
         <PageActions>
-          <Button
+          <UI.Button
             variant="primary"
             disabled={busy}
             onClickCapture={remember}
             onClick={() => add("1")}
           >
             Create key
-          </Button>
+          </UI.Button>
         </PageActions>
       ) : (
         <p className="text-[0.8125rem] text-ds-dim">
           Only owners and administrators can manage keys.
         </p>
       )}
-      <Success message={message} />
+      <workspace.Success message={message} />
       {agent && (
         <div className="flex flex-wrap items-center gap-2">
           <strong>{display(agent)}</strong>
-          <Button onClick={() => filter("")}>Show all agents</Button>
+          <UI.Button onClick={() => filter("")}>Show all agents</UI.Button>
         </div>
       )}
       <small>Agents from keys, loaded requests and active stops.</small>
-      <DataTable
+      <UI.DataTable
         label="Known agents"
         rows={agents}
         rowId={(a) => a}
@@ -92,7 +71,7 @@ export default function AgentsPage() {
           {
             id: "agent",
             label: "Agent",
-            cell: (agentId) => <TableName>{display(agentId)}</TableName>,
+            cell: (agentId) => <TableName agent>{display(agentId)}</TableName>,
           },
           {
             id: "keys",
@@ -136,7 +115,7 @@ export default function AgentsPage() {
           </table>
         </div>
       ) : (
-        <DataTable
+        <UI.DataTable
           label="API keys"
           rows={rows}
           rowId={(k) => k.id}
@@ -149,7 +128,7 @@ export default function AgentsPage() {
                   <TableName>{k.name}</TableName>
                 </span>
               ),
-              detail: (k) => date(k.createdAt),
+              detail: (k) => workspace.date(k.createdAt),
               phone: "primary",
             },
             {
@@ -157,8 +136,8 @@ export default function AgentsPage() {
               label: "Agent",
               cell: (k) => (
                 <>
-                  <TableName>{display(k.agentId)}</TableName>
-                  <span className="narrow"> · Created {date(k.createdAt)}</span>
+                  <TableName agent>{display(k.agentId)}</TableName>
+                  <span className="narrow"> · Created {workspace.date(k.createdAt)}</span>
                 </>
               ),
               phone: "secondary",
@@ -172,33 +151,33 @@ export default function AgentsPage() {
           ]}
           rowActions={(k) =>
             k.revokedAt ? (
-              <Badge tone="idle">Revoked</Badge>
+              <UI.Badge tone="idle">Revoked</UI.Badge>
             ) : can ? (
-              <Button disabled={busy} onClick={() => setRevoke(k)}>
+              <UI.Button disabled={busy} onClick={() => setRevoke(k)}>
                 Revoke
-              </Button>
+              </UI.Button>
             ) : null
           }
         />
       )}
-      <Disclosure summary="For developers">
+      <UI.Disclosure summary="For developers">
         {!rows.length && <p>Key prefixes and agent IDs appear here after you create a key.</p>}
         {rows.map((k) => (
           <p key={k.id}>
             {k.name} · {k.agentId} · <code>{k.prefix}</code>
           </p>
         ))}
-      </Disclosure>
+      </UI.Disclosure>
       {can && adding && (
         <KeyEditor
           dirty={dirty}
           cancel={cancel}
           footer={
             <>
-              <Button disabled={busy} onClick={cancel}>
+              <UI.Button disabled={busy} onClick={cancel}>
                 Cancel
-              </Button>
-              <Button
+              </UI.Button>
+              <UI.Button
                 variant={env === "live" ? "danger" : "primary"}
                 disabled={busy || !name.trim()}
                 onClick={() =>
@@ -215,17 +194,17 @@ export default function AgentsPage() {
                 }
               >
                 {env === "live" ? "Create live key" : "Create development key"}
-              </Button>
+              </UI.Button>
             </>
           }
         >
           <div className="stack">
             <label>
               Key name
-              <Input maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+              <UI.Input maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
               <small>Up to 120 characters.</small>
             </label>
-            <RadioGroup
+            <UI.RadioGroup
               legend="Used for"
               name="env"
               value={env}
@@ -243,10 +222,10 @@ export default function AgentsPage() {
               </p>
             </div>
 
-            <Disclosure summary="For developers">
+            <UI.Disclosure summary="For developers">
               <label className="field-label grid gap-1.5">
                 Agent ID
-                <Input
+                <UI.Input
                   maxLength={120}
                   placeholder="default-agent"
                   value={id}
@@ -254,7 +233,7 @@ export default function AgentsPage() {
                 />
                 <small>Optional. Up to 120 characters. If blank, uses default-agent.</small>
               </label>
-            </Disclosure>
+            </UI.Disclosure>
             {error && (
               <p className="text-[0.8125rem]" role="alert">
                 {error}
@@ -263,9 +242,11 @@ export default function AgentsPage() {
           </div>
         </KeyEditor>
       )}
-      {secret && <SecretOnce defaultOpen reveal={() => secret} onDismiss={() => setSecret("")} />}
+      {secret && (
+        <UI.SecretOnce defaultOpen reveal={() => secret} onDismiss={() => setSecret("")} />
+      )}
       {revoke && (
-        <Confirm
+        <workspace.Confirm
           title={"Revoke " + revoke.name + "?"}
           label="Revoke key"
           busy={busy}
@@ -286,7 +267,7 @@ export default function AgentsPage() {
         >
           {display(revoke.agentId)} ({revoke.agentId}) will lose access through {revoke.prefix}.
           This cannot be undone.
-        </Confirm>
+        </workspace.Confirm>
       )}
     </div>
   );
@@ -313,18 +294,20 @@ function KeyEditor({
       </Panel>
     );
   return (
-    <Dialog
+    <UI.Dialog
       open
       onOpenChange={(open) => {
         if (!open) cancel();
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto" data-unsaved={dirty}>
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>The agent can log work and ask for approval with it.</DialogDescription>
+      <UI.DialogContent className="max-h-[90dvh] overflow-y-auto" data-unsaved={dirty}>
+        <UI.DialogTitle>{title}</UI.DialogTitle>
+        <UI.DialogDescription className="my-3">
+          The agent can log work and ask for approval with it.
+        </UI.DialogDescription>
         {children}
-        <DialogFooter>{footer}</DialogFooter>
-      </DialogContent>
-    </Dialog>
+        <UI.DialogFooter>{footer}</UI.DialogFooter>
+      </UI.DialogContent>
+    </UI.Dialog>
   );
 }

@@ -34,6 +34,13 @@ async function open(t, scenario) {
     { ...action, id: "a", summary: "First refund" },
     { ...action, id: "b", summary: "Second refund" },
   ];
+  if (scenario === "customer")
+    Object.assign(rows[0], {
+      summary: "Refund $52.00 for a return",
+      input: { customerName: "Sam Jones" },
+      amountCents: 5200,
+      currency: "USD",
+    });
   let savedFeedback;
   const counts = { keys: [], releases: [], stops: [], writes: 0, reads: 0, signOut: 0 };
   await page.route("**/*", async (route) => {
@@ -142,6 +149,19 @@ async function open(t, scenario) {
     }
     if (scenario === "more" && key === "receipts" && url.searchParams.has("afterSeq"))
       return send({}, 503);
+    if (scenario === "violation" && key === "receipts")
+      return send({
+        receipts: ["action.recorded", "action.denied"].map((verb, i) => ({
+          id: "event" + i,
+          seq: i + 1,
+          verb,
+          actionId: i ? "blocked" : "report",
+          actorType: "agent",
+          actorId: "desk",
+          createdAt: action.createdAt,
+          body: i ? {} : { policyViolation: true, outcomeStatus: "succeeded" },
+        })),
+      });
     if (key === "receipts")
       return send({
         receipts: [
@@ -270,7 +290,7 @@ async function open(t, scenario) {
   });
   if (scenario?.endpoint || scenario === "long") return { page, button };
   await page.goto(base + "/requests");
-  await button("Open First refund").waitFor({ timeout: 15000 });
+  await button("Open " + rows[0].summary).waitFor({ timeout: 15000 });
   async function submit() {
     await button("Open First refund").click();
     await button("Approve refund").click();
@@ -615,6 +635,10 @@ test("a missing request offers a way back inside the notice", async (t) => {
   const notice = page.getByRole("alert").filter({ hasText: "Could not load this request" });
   const back = notice.getByRole("button", { name: "Back to approvals" });
   await back.waitFor();
+  assert.equal(
+    await notice.locator("svg").evaluate((el) => getComputedStyle(el).color),
+    "rgb(180, 35, 24)",
+  );
   const message = await notice.getByText("Request not found.", { exact: false }).boundingBox();
   assert.ok((await back.boundingBox()).y >= message.y + message.height);
   await back.click();
@@ -923,6 +947,7 @@ test("activity receipt lookup retries without substituting Review", async (t) =>
   const row = page.getByRole("row").filter({ hasText: "Completed refund 0" });
   await page.getByText("Could not load activity receipts").waitFor();
   assert.equal(await row.getByText("Review").count(), 0);
+  assert.equal(await lineCount(row.getByText("Unavailable")), 1);
   await button("Try again").click();
   await row.getByRole("link", { name: "Receipt" }).waitFor();
 });
@@ -1292,3 +1317,163 @@ for (const width of [1440, 390])
     await button("Open Reported refund").click();
     await warning(page.locator(".feedback-form"));
   });
+
+async function lineCount(locator) {
+  return locator.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getClientRects().length;
+  });
+}
+
+for (const width of [1440, 390])
+  test("receipt states stay readable at " + width, async (t) => {
+    const { page } = await open(t, "violation");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(base + "/ledger");
+    const table = page.getByRole("table", { name: "Receipts" });
+    const lines = ["Reported against a rule", "Agent says it succeeded"];
+    for (const text of lines) {
+      const state = table.getByText(text, { exact: true });
+      await state.waitFor();
+      assert.ok(
+        await state.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+        ),
+      );
+      if (width === 1440) assert.equal(await lineCount(state), 1);
+    }
+    assert.equal(
+      await table.getByText("Blocked", { exact: true }).getAttribute("data-tone"),
+      "bad",
+    );
+    await page.getByRole("button", { name: "Open Receipt 1", exact: true }).click();
+    await page.getByText("View request", { exact: true }).waitFor();
+    if (width === 1440)
+      for (const text of lines)
+        assert.equal(await lineCount(table.getByText(text, { exact: true })), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  });
+
+test("refund question names the customer and keeps the order and amount", async (t) => {
+  const { page, button } = await open(t, "customer");
+  await button("Open Refund $52.00 for a return").click();
+  await button("Approve refund").click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByText("Refund $52.00 to Sam Jones?", { exact: true }).waitFor();
+  const text = await dialog.innerText();
+  assert.match(text, /Refund \$52\.00 for a return · Order\. Approval lets/);
+  assert.match(text, /attempt this refund once/);
+});
+
+test("actor filters use receipt roles even when the actor IDs coincide", async (t) => {
+  const { page, button } = await open(t, "activity");
+  await page.route("**/receipts?*", (route) =>
+    route.fulfill({
+      json: {
+        verification: { headSeq: 3 },
+        receipts: ["agent", "human", "system"].map((actorType, i) => ({
+          seq: i + 1,
+          orgId: "org",
+          actionId: ["a", "done0", "done1"][i],
+          actorId: "desk",
+          actorType,
+          verb: "action.proposed",
+          body: {},
+        })),
+      },
+      headers: { "Access-Control-Allow-Origin": base, "Access-Control-Allow-Credentials": "true" },
+    }),
+  );
+  await page.goto(base + "/activity");
+  await button("Open First refund").waitFor();
+  for (const [filter, shown, hidden] of [
+    ["People", "Completed refund 0", "First refund"],
+    ["Agents", "First refund", "Completed refund 0"],
+  ]) {
+    await page.getByText(filter, { exact: true }).filter({ visible: true }).first().click();
+    await page.getByText(/among the latest 200 receipts/).waitFor();
+    await page.getByText(/latest 100 actions/).waitFor();
+    await button("Open " + shown).waitFor();
+    assert.equal(await button("Open " + hidden).count(), 0);
+    assert.equal(await button("Open Completed refund 1").count(), 0);
+  }
+});
+
+test("People explains decisions outside the loaded actions", async (t) => {
+  const { page, button } = await open(t, "activity");
+  const actions = Array.from({ length: 100 }, (_, i) => ({
+    id: "new" + i,
+    orgId: "org",
+    agentId: "desk",
+    action: "refund",
+    summary: "Recent refund " + i,
+    target: "Order",
+    input: {},
+    createdAt: new Date().toISOString(),
+    status: "recorded",
+    attestation: "agent_reported",
+  }));
+  const receipts = Array.from({ length: 160 }, (_, i) => ({
+    seq: i + 1,
+    orgId: "org",
+    actionId: i < 60 ? "older" + i : actions[i - 60].id,
+    actorType: i < 60 ? "human" : "agent",
+    verb: i < 60 ? "action.declined" : "action.recorded",
+    body: {},
+  }));
+  await page.route("**/actions?limit=100", (route) => route.fulfill({ json: { actions } }));
+  await page.route("**/receipts?*", (route) =>
+    route.fulfill({ json: { receipts, verification: { headSeq: receipts.length } } }),
+  );
+  await page.goto(base + "/activity");
+  await button("Open Recent refund 0").waitFor();
+  await page.getByText("People", { exact: true }).filter({ visible: true }).first().click();
+  await page.getByText("Clear search", { exact: true }).first().waitFor();
+  const text = await page.locator("main").innerText();
+  assert.doesNotMatch(text, /No matching activity|100 actions that match/);
+  assert.match(text, /human activity .*actions outside this list/i);
+  assert.match(text, /latest 100 actions/);
+  assert.match(text, /latest 200 receipts/);
+});
+
+test("phone approval confirmation sits above the queue and rule warning", async (t) => {
+  const { page, button } = await open(t, "shopify");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/actions?*policyViolation=true*", (route) =>
+    route.fulfill({
+      json: {
+        actions: [
+          {
+            id: "report",
+            orgId: "org",
+            agentId: "desk",
+            action: "refund",
+            target: "Order",
+            input: {},
+            createdAt: new Date().toISOString(),
+            summary: "Reported refund",
+            status: "recorded",
+            attestation: "agent_reported",
+            policyViolation: true,
+            policyReason: "policy_rule_denied",
+            outcome: { status: "succeeded" },
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
+  const warning = page.getByText("Reported against a rule", { exact: true }).last();
+  await warning.waitFor();
+  await button("Open First refund").click();
+  await button("Approve refund").click();
+  await button("Approve refund").click();
+  const confirmation = page.getByText("Refund approved · Order, $52.00").first();
+  await confirmation.waitFor();
+  const next = button("Open Second refund");
+  await next.waitFor();
+  const box = await confirmation.boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= (await next.boundingBox()).y);
+  assert.ok(box.y + box.height <= (await warning.boundingBox()).y);
+});

@@ -1,68 +1,50 @@
 "use client";
+import * as UI from "@archwayai/ui/ui";
 import { TriangleAlert } from "lucide-react";
 import { TableName } from "../../components/table-name";
 import Link from "next/link";
 import { withOrgParam } from "../../lib/org-selection";
 import { useState } from "react";
-import {
-  DataTable,
-  Input,
-  Button,
-  Badge,
-  Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
-  Disclosure,
-} from "@archwayai/ui/ui";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
-
-import {
-  agentName,
-  words,
-  knownAgents,
-  Confirm,
-  Success,
-  useWorkspace,
-  useMutation,
-  mayManage,
-  useGuard,
-  useParam,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 const pauseEffect =
   "Agents cannot start work covered by rules. Waiting approvals are on hold. People can still work. Work already started may finish.";
 
 export default function StopsPage() {
-  const { org, controls, requests } = useWorkspace();
-  const { run, busy, error, message, setError } = useMutation();
-  const [agent, setAgent] = useParam("pause");
+  const { org, controls, requests } = workspace.useWorkspace();
+  const { run, busy, error, message, setError } = workspace.useMutation();
+  const [agent, setAgent] = workspace.useParam("pause");
   const [agentReason, setAgentReason] = useState("");
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState<"all" | ControlsResponse["activeSwitches"][number]>();
-  const leaveDialog = useGuard(!!(reason || agentReason));
+  const leaveDialog = workspace.useGuard(!!(reason || agentReason));
   const keys = withOrgParam("/agents", org.id);
   const targetName = (s: ControlsResponse["activeSwitches"][number]) =>
-    s.scope === "agent" && s.target ? agentName(s.target, requests.data?.actions ?? []) : s.target;
+    s.scope === "agent" && s.target
+      ? workspace.agentName(s.target, requests.data?.actions ?? [])
+      : s.target;
   const stops = controls.data?.activeSwitches;
   if (!stops || !controls.data) return null;
-  const agents = knownAgents(controls.data, requests.data?.actions ?? []);
+  const agents = workspace.knownAgents(controls.data, requests.data?.actions ?? []);
   const paused = (id: string) =>
     stops.some((s) => s.scope === "org" || (s.scope === "agent" && s.target === id));
-  const display = (id: string) => agentName(id, requests.data?.actions ?? []);
+  const display = (id: string) => workspace.agentName(id, requests.data?.actions ?? []);
   const releasingAgent =
     choice && choice !== "all" && choice.scope === "agent" ? choice.target : null;
-  const can = mayManage(org);
+  const can = workspace.mayManage(org);
   const globalStop = stops.find((s) => s.scope === "org");
   return (
     <div className="stack" data-unsaved={!!(reason || agentReason)}>
       {leaveDialog}
-      <Success message={message} />
+      <workspace.Success message={message} />
       {!can && (
         <p className="text-[0.8125rem] text-ds-dim">
           Only owners and administrators can change stops.
         </p>
       )}
-      {!stops.length && <Badge tone="ok">No stops are on. Agents run as their rules allow.</Badge>}
+      {!stops.length && (
+        <UI.Badge tone="ok">No stops are on. Agents run as their rules allow.</UI.Badge>
+      )}
       {globalStop && (
         <div
           role="alert"
@@ -74,33 +56,33 @@ export default function StopsPage() {
               All agents are paused.
             </strong>
             <span className="block mb-2 md:hidden">
-              <Badge tone="warn">All agents are paused.</Badge>
+              <UI.Badge tone="warn">All agents are paused.</UI.Badge>
             </span>{" "}
             “{globalStop.reason}”
           </span>
           {reason && <span>Draft reason · {reason}</span>}
           {can && (
-            <Button
+            <UI.Button
               variant={choice || agent ? "secondary" : "primary"}
               disabled={busy}
               onClick={() => setChoice(globalStop)}
             >
               Resume agents
-            </Button>
+            </UI.Button>
           )}
         </div>
       )}
       {!globalStop && can && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Pause all agents</CardTitle>
-          </CardHeader>
-          <CardContent className="stack gap-3!">
+        <UI.Card>
+          <UI.CardHeader>
+            <UI.CardTitle>Pause all agents</UI.CardTitle>
+          </UI.CardHeader>
+          <UI.CardContent className="stack gap-3!">
             <p className="max-w-[44rem] leading-5">{pauseEffect}</p>
             <div className="grid gap-2 md:grid-cols-[minmax(0,27.5rem)_auto] md:items-center md:justify-start">
               <label className="field-label grid gap-1.5">
                 Reason
-                <Input
+                <UI.Input
                   maxLength={500}
                   placeholder="Why are you stopping them?"
                   value={reason}
@@ -108,7 +90,7 @@ export default function StopsPage() {
                 />
                 <small>Up to 500 characters.</small>
               </label>
-              <Button
+              <UI.Button
                 className="justify-self-start"
                 variant={choice || agent ? "secondary" : "primary"}
                 disabled={busy || !reason.trim()}
@@ -118,17 +100,17 @@ export default function StopsPage() {
                 }}
               >
                 Pause all agents
-              </Button>
+              </UI.Button>
             </div>
-          </CardContent>
-        </Card>
+          </UI.CardContent>
+        </UI.Card>
       )}
       <div className="grid gap-2">
         <h2 className="text-[0.9375rem] font-semibold!">Each agent</h2>
         <small>
           Agents from keys, loaded requests and active stops. Action-specific stops still apply.
         </small>
-        <DataTable
+        <UI.DataTable
           label="Known agents"
           rows={agents}
           rowId={(id) => id}
@@ -138,21 +120,25 @@ export default function StopsPage() {
               label: "Agent",
               width: "var(--agent-column, auto)",
               phone: "primary",
-              cell: (id) => <TableName>{display(id)}</TableName>,
+              cell: (id) => (
+                <strong>
+                  <TableName>{display(id)}</TableName>
+                </strong>
+              ),
               detail: (id) => (display(id) !== id ? <TableName>{id}</TableName> : null),
             },
             {
               id: "state",
               label: "State",
               phone: "state",
-              cell: (id) => (paused(id) ? <Badge tone="warn">Paused</Badge> : "-"),
+              cell: (id) => (paused(id) ? <UI.Badge tone="warn">Paused</UI.Badge> : "-"),
             },
           ]}
           rowActions={
             can
               ? (id) =>
                   paused(id) ? null : (
-                    <Button
+                    <UI.Button
                       disabled={busy || id.length > 256}
                       onClick={() => {
                         setAgent(id);
@@ -160,7 +146,7 @@ export default function StopsPage() {
                       }}
                     >
                       Pause
-                    </Button>
+                    </UI.Button>
                   )
               : undefined
           }
@@ -169,7 +155,7 @@ export default function StopsPage() {
       {stops.length > 0 && (
         <>
           <h2>Active stops</h2>
-          <DataTable
+          <UI.DataTable
             label="Active stops"
             rows={stops}
             rowId={(s) => s.id}
@@ -183,7 +169,7 @@ export default function StopsPage() {
                     {s.scope === "org"
                       ? "All agents"
                       : s.scope === "action" && s.target
-                        ? words(s.target)
+                        ? workspace.words(s.target)
                         : targetName(s)}
                   </span>
                 ),
@@ -193,9 +179,9 @@ export default function StopsPage() {
             rowActions={
               can
                 ? (s) => (
-                    <Button disabled={busy} onClick={() => setChoice(s)}>
+                    <UI.Button disabled={busy} onClick={() => setChoice(s)}>
                       Resume
-                    </Button>
+                    </UI.Button>
                   )
                 : undefined
             }
@@ -207,7 +193,7 @@ export default function StopsPage() {
       </Link>
 
       {agent && can && (
-        <Confirm
+        <workspace.Confirm
           title={"Pause " + display(agent) + "?"}
           label="Pause agent"
           busy={busy}
@@ -239,19 +225,19 @@ export default function StopsPage() {
           )}
           {paused(agent) && <span role="alert">Already paused. </span>}
           {org.name} · Only {agent} will be paused. {pauseEffect}
-          <label className="field-label grid gap-1.5 mt-3">
+          <label className="field-label grid gap-1.5 mt-3 text-ds-foreground">
             Reason
-            <Input
+            <UI.Input
               maxLength={500}
               value={agentReason}
               onChange={(e) => setAgentReason(e.target.value)}
             />
             <small>Required. Up to 500 characters.</small>
           </label>
-        </Confirm>
+        </workspace.Confirm>
       )}
       {choice && can && (
-        <Confirm
+        <workspace.Confirm
           busy={busy}
           quietError
           error={error}
@@ -269,9 +255,9 @@ export default function StopsPage() {
           }
           details={
             releasingAgent && (
-              <Disclosure summary="For developers">
+              <UI.Disclosure summary="For developers">
                 Agent ID: <code>{releasingAgent}</code>
-              </Disclosure>
+              </UI.Disclosure>
             )
           }
           label={choice === "all" ? "Pause all agents" : "Resume"}
@@ -298,7 +284,7 @@ export default function StopsPage() {
           {choice === "all"
             ? `${org.name}. Reason: ${reason}. ${pauseEffect}`
             : `${org.name}. ${choice.scope === "action" ? "Action " + choice.target + ". " : ""}Reason: ${choice.reason}. Other stops still apply.`}
-        </Confirm>
+        </workspace.Confirm>
       )}
     </div>
   );

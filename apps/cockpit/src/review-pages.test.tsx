@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { ToastProvider } from "@archwayai/ui/ui";
 import { DECLINE_REASON_OPTIONS } from "@archwayai/ui/decision";
 import { ApiError, cockpitApi, type CockpitAction, type CockpitReceipt } from "./lib/api";
-import { Workspace, attention, queue, type Queue } from "./components/workspace";
+import { Workspace, attention, date, queue, type Queue } from "./components/workspace";
 import Requests from "./app/requests/page";
 import Agents from "./app/agents/page";
 import Stops from "./app/stops/page";
@@ -129,6 +129,7 @@ it("renders the focused request and activity proof with a native disclosure", ()
     expect(details?.[1]).toContain("policy_requires_approval");
     const visible = html.replace(/<details[\s\S]*?<\/details>/g, "");
     expect(visible).not.toContain(action.payloadSha256);
+    expect(visible).not.toContain("Item returned intactRefund received");
     expect(visible).toContain("Refund received");
     expect(visible).toContain("Item returned intact");
     expect(visible).toContain('href="https://example.org/trace"');
@@ -400,6 +401,7 @@ it("never substitutes a loaded receipt for a missing sequence", () => {
 it("keeps a remaining alert reachable without offering a pending review", () => {
   const html = show(Requests, "", { ...empty, actions: [{ ...action, policyViolation: true }] });
   expect(html).toContain("1 alert");
+  expect(html).toContain("<h2>Alerts</h2>");
   expect(html).toContain("See in Activity");
   expect(html).not.toContain("Review next");
 });
@@ -629,4 +631,61 @@ it("attributes a reported violation without implying the agent asked first", () 
   expect(html).toContain("Agent says it succeeded");
   expect(html).toContain("Reported by");
   expect(html).not.toMatch(/Asked by|Service desk asked|Blocked by/);
+});
+
+it("shows a single use on the linked warrant event", () => {
+  const html = show(Requests, "action=order", empty, {
+    action,
+    receipts: [{ ...receipt, verb: "action.warrant_issued" }],
+  });
+  expect(html).toMatch(/href="[^"]*ledger\?receipt=1[^"]*"[^>]*>[^]*?One use/);
+});
+
+it("shows elapsed time for working and failed requests", () => {
+  const actions = ["executing", "failed"].map((status, i) => ({
+    ...action,
+    id: status,
+    status,
+    createdAt: new Date(Date.now() - (i ? 3600000 : 120000)).toISOString(),
+  }));
+  const html = show(Activity, "", empty, { actions, feedback: [] });
+  expect(html).toContain(">2 min</time>");
+  expect(html).toContain(">1 h</time>");
+});
+
+it("prints the date and time of a failure after a day", () => {
+  const createdAt = new Date(Date.now() - 21 * 86400000).toISOString();
+  const actions = [{ ...action, status: "failed", createdAt }];
+  expect(show(Activity, "", empty, { actions, feedback: [] })).toContain(
+    ">" + date(createdAt) + "</time>",
+  );
+});
+
+it("offers separate agent and person activity alongside alerts", () => {
+  const html = show(Activity, "", empty, { actions: [action], feedback: [] });
+  for (const name of ["Agents", "People", "Alerts", "Asked first", "Seen only"])
+    expect(html).toContain(">" + name + "<");
+});
+
+it("only adds the matching completion summary to a receipt", () => {
+  function result(verb: string, linked = action) {
+    return show(
+      Ledger,
+      "receipt=1",
+      empty,
+      { receipts: [{ ...receipt, verb }] },
+      { actions: [linked] },
+    ).split("<aside>")[1];
+  }
+  expect(result("action.succeeded")).toContain("Refund received");
+  expect(result("action.succeeded", { ...action, payloadSha256: "d".repeat(64) })).not.toContain(
+    "Refund received",
+  );
+  expect(result("action.succeeded", { ...action, id: "another" })).not.toContain("Refund received");
+  expect(result("action.succeeded")).toContain("From the request (not checked with this receipt)");
+  expect(result("action.approved")).not.toContain("Refund received");
+  expect(result("action.succeeded", { ...action, orgId: "other" })).not.toContain(
+    "Refund received",
+  );
+  expect(result("action.failed")).not.toContain("Refund received");
 });

@@ -301,7 +301,7 @@ textarea[aria-invalid="true"] {
     height: 3.625rem;
   }
   .activity-groups .aui-table__actions {
-    width: 5.5rem;
+    width: 7rem;
   }
   .activity-groups .aui-table thead th:nth-child(4) {
     width: 7rem;
@@ -460,5 +460,46 @@ textarea[aria-invalid="true"] {
   }
   .activity-groups td[data-phone="state"] {
     grid-area: 2 / 3 / auto / -1;
+  }
+}
+
+[data-slot="dialog-content"] {
+  width: min(30rem, 100% - 2.5rem);
+}
+[data-slot="dialog-content"]:has(.aui-code) [role="alert"],
+.export-command :is(pre, code) {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+.stack [data-slot="radio-group"] legend {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.aui-lone main:has(#email) {
+  width: min(27rem, 100%);
+}
+table[aria-label="Requests"] .aui-table__loading td:first-child {
+  --request-width: 8rem;
+}
+table[aria-label="Requests"] .aui-table__loading:nth-child(2) td:first-child {
+  --request-width: 10rem;
+}
+table[aria-label="Requests"] .aui-table__loading:nth-child(3) td:first-child {
+  --request-width: 11rem;
+}
+table[aria-label="Requests"] .aui-table__loading:nth-child(4) td:first-child {
+  --request-width: 12rem;
+}
+table[aria-label="Requests"] .aui-table__loading td:first-child > span {
+  width: min(90%, var(--request-width));
+}
+table[aria-label="Requests"] .aui-table__loading .aui-table__detail span {
+  width: min(60%, calc(var(--request-width) * 0.65));
+}
+@container aui-table (width < calc(28.75rem - 2px)) {
+  .activity-groups td[data-phone="actions"]:has(.receipt-availability) {
+    grid-area: 3 / 1 / auto / -1;
+    margin: 0;
+    font-size: 0.8125rem;
   }
 }

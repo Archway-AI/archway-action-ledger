@@ -1,25 +1,14 @@
 "use client";
+import * as UI from "@archwayai/ui/ui";
 import { ListFilter } from "../../components/list-filter";
 import { TableName } from "../../components/table-name";
 import { useWriteLock } from "../../lib/use-write-lock";
 import { failure } from "../../lib/api";
 import { Panel } from "../../components/panel";
-import { EmptyState } from "@archwayai/ui/ui";
 import { Clock, Search } from "lucide-react";
 import Link from "next/link";
 import { withOrgParam } from "../../lib/org-selection";
 import { useState, useCallback } from "react";
-import {
-  useToast,
-  Button,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  FilterChips,
-  Textarea,
-  Badge,
-  Disclosure,
-} from "@archwayai/ui/ui";
 import { EvidenceThumb } from "@archwayai/ui/decision";
 import {
   cockpitApi,
@@ -29,24 +18,7 @@ import {
 } from "../../lib/api";
 import * as fmt from "../../lib/format";
 import { extractSafeEvidence, safeTraceUrl } from "../../lib/impact-preview";
-import {
-  date,
-  label,
-  violationBadge,
-  matches,
-  agentOptions,
-  agentLabel,
-  requestLeave,
-  useGuard,
-  useWorkspace,
-  usePageRead,
-  useResource,
-  useRecordParam,
-  LoadFailure,
-  Load,
-  Notice,
-  RefreshNotice,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 type ActivityFilter = keyof typeof filters;
 
 const REASON_CHIPS: readonly CockpitFeedbackReasonCode[] = [
@@ -60,6 +32,8 @@ const REASON_CHIPS: readonly CockpitFeedbackReasonCode[] = [
 ];
 const filters = {
   all: "All",
+  agents: "Agents",
+  people: "People",
   agent_reported: "Seen only",
   policy_auto: "Allowed on its own",
   warrant_governed: "Asked first",
@@ -71,7 +45,7 @@ function state(a: CockpitAction) {
 }
 function activityState(a: CockpitAction, badge = false) {
   const status = state(a);
-  if (fmt.reported(a)) return violationBadge(a.outcome?.status);
+  if (fmt.reported(a)) return workspace.violationBadge(a.outcome?.status);
   const text =
     status === "executing"
       ? "Working"
@@ -79,14 +53,19 @@ function activityState(a: CockpitAction, badge = false) {
         ? "Done"
         : fmt.humanizeStatus(status);
   if (!badge) return text;
-  return <Badge tone={status === "denied" ? "bad" : fmt.statusBadgeTone(status)}>{text}</Badge>;
+  return (
+    <UI.Badge tone={status === "denied" ? "bad" : fmt.statusBadgeTone(status)}>{text}</UI.Badge>
+  );
 }
-function activityTime(iso: string) {
+function activityTime({ createdAt: iso, status }: CockpitAction) {
   const created = new Date(iso);
   if (!Number.isFinite(created.getTime())) return "-";
+  const minutes = Math.floor((Date.now() - created.getTime()) / 60000);
+  if (minutes >= 0 && (status === "executing" || (status === "failed" && minutes < 1440)))
+    return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h";
   return created.toDateString() === new Date().toDateString()
     ? created.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
-    : date(iso);
+    : workspace.date(iso);
 }
 
 const groupOf = (a: CockpitAction) => {
@@ -95,42 +74,46 @@ const groupOf = (a: CockpitAction) => {
   return a.status === "succeeded" ? "Completed" : "Other outcomes";
 };
 export default function ActivityPage() {
-  const { org } = useWorkspace();
+  const { org } = workspace.useWorkspace();
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [q, setQ] = useState("");
   const [agent, setAgent] = useState("");
-  const [id, select, remember] = useRecordParam("action");
-  const toast = useToast();
-  const feed = useResource(
+  const [id, select, remember] = workspace.useRecordParam("action");
+  const toast = UI.useToast();
+  const queryFilter = filter === "agents" || filter === "people" ? "all" : filter;
+  const feed = workspace.useResource(
     useCallback(async () => {
       const [actions, feedback] = await Promise.all([
         cockpitApi.listActions(org.id, {
           limit: 100,
-          ...(filter === "violations"
+          ...(queryFilter === "violations"
             ? { policyViolation: true }
-            : filter === "all"
+            : queryFilter === "all"
               ? {}
-              : { attestation: filter }),
+              : { attestation: queryFilter }),
         }),
         cockpitApi.listFeedback(org.id, { limit: 200 }),
       ]);
-      return { ...actions, ...feedback, filter };
-    }, [filter, org.id]),
+      return { ...actions, ...feedback, filter: queryFilter };
+    }, [queryFilter, org.id]),
     true,
   );
-  const { notice, retry } = usePageRead(feed);
+  const { notice, retry } = workspace.usePageRead(feed);
   const actions = feed.data?.actions ?? [];
   const pinned = actions.find((a) => a.id === id);
-  const detail = useResource(
+  const detail = workspace.useResource(
     useCallback(
       () => (id ? cockpitApi.getAction(org.id, id) : Promise.resolve(null)),
       [org.id, id, pinned],
     ),
   );
-  const recent = useResource(
+  const loadedFilter = feed.data?.filter === queryFilter ? filter : feed.data?.filter;
+  const actor = loadedFilter === "agents" ? "agent" : loadedFilter === "people" ? "human" : null;
+  const needReceipts = !!actor || feed.data?.actions.some((a) => a.status === "succeeded");
+  const recent = workspace.useResource(
     useCallback(async () => {
-      if (!feed.data?.actions.some((a) => a.status === "succeeded")) return [];
+      if (!needReceipts) return [];
       // A summary read gives the head without verifying the entire receipt chain.
       const { verification } = await cockpitApi.listReceipts(org.id, { limit: 1 });
       if (!verification.headSeq) return [];
@@ -140,7 +123,7 @@ export default function ActivityPage() {
         afterSeq: Math.max(0, verification.headSeq - limit),
       });
       return page.receipts;
-    }, [org.id, feed.data]),
+    }, [org.id, feed.data, needReceipts]),
   );
   const completed = new Map(
     recent.data
@@ -150,18 +133,32 @@ export default function ActivityPage() {
   const action = pinned ?? (detail.data?.action.id === id ? detail.data.action : null);
   const receipt = detail.data?.receipts?.findLast((r) => r.actionId === id);
   const loading = !feed.data && !feed.error;
-  const filtered = !!(q || agent || (feed.data?.filter ?? filter) !== "all");
+  const filtered = !!(q || agent || (loadedFilter ?? filter) !== "all");
+  const involved = new Set(
+    recent.data?.filter((r) => r.orgId === org.id && r.actorType === actor).map((r) => r.actionId),
+  );
+  const outside =
+    actor && [...involved].some((actionId) => actionId && !actions.some((a) => a.id === actionId));
   const rows = actions.filter(
     (a) =>
+      (!actor || involved.has(a.id)) &&
       (!agent || a.agentId === agent) &&
-      matches(q, label(a), a.target, a.action, a.agentName, a.agentId, state(a)),
+      workspace.matches(
+        q,
+        workspace.label(a),
+        a.target,
+        a.action,
+        a.agentName,
+        a.agentId,
+        state(a),
+      ),
   );
   const feedback = (a: CockpitAction) =>
     fmt
       .summarizeFeedback(feed.data?.feedback.filter((f) => f.actionId === a.id) ?? [])
       .map((f) => f.label + (f.count > 1 ? " × " + f.count : ""))
       .join(", ");
-  const selectedFilter = feed.error && feed.data ? feed.data.filter : filter;
+  const selectedFilter = feed.error && loadedFilter ? loadedFilter : filter;
   const [moreOpen, setMoreOpen] = useState(false);
   function changeFilter(v: ActivityFilter) {
     setMoreOpen(false);
@@ -173,15 +170,18 @@ export default function ActivityPage() {
   const chips = { value: selectedFilter, onValueChange: changeFilter };
   const option = (value: ActivityFilter) => ({ value, label: filters[value] });
   function review(a: CockpitAction) {
-    if (a.id !== id) requestLeave(() => select(a.id));
+    if (a.id !== id) workspace.requestLeave(() => select(a.id));
   }
   return (
     <div className="stack" onClickCapture={remember}>
       {notice}
       {action && !pinned && feed.data && (
-        <Button className="justify-self-start" onClick={() => requestLeave(() => select(""))}>
+        <UI.Button
+          className="justify-self-start"
+          onClick={() => workspace.requestLeave(() => select(""))}
+        >
           Back to activity
-        </Button>
+        </UI.Button>
       )}
       <ListFilter
         label="Search activity"
@@ -189,13 +189,13 @@ export default function ActivityPage() {
         onSearch={setQ}
         menu={{
           label: "Agent",
-          options: agentOptions(actions, actions),
+          options: workspace.agentOptions(actions, actions),
           value: agent,
           onValueChange: setAgent,
         }}
       >
         <div className="max-w-80 sm:hidden">
-          <FilterChips<ActivityFilter>
+          <UI.FilterChips<ActivityFilter>
             label="Activity"
             {...chips}
             options={(Object.keys(filters) as ActivityFilter[]).map(option)}
@@ -203,44 +203,44 @@ export default function ActivityPage() {
           />
         </div>
         <div className="hidden sm:flex gap-2 items-center">
-          <FilterChips<ActivityFilter>
+          <UI.FilterChips<ActivityFilter>
             label="Activity"
             {...chips}
-            options={[option("all"), option("violations")]}
+            options={[option("all"), option("agents"), option("people"), option("violations")]}
           />
-          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-            <PopoverTrigger asChild>
-              <Button size="sm" variant="ghost" className="font-normal text-ds-muted">
-                {selectedFilter === "all" || selectedFilter === "violations"
+          <UI.Popover open={moreOpen} onOpenChange={setMoreOpen}>
+            <UI.PopoverTrigger asChild>
+              <UI.Button size="sm" variant="ghost" className="font-normal text-ds-muted">
+                {["all", "agents", "people", "violations"].includes(selectedFilter)
                   ? "More"
                   : filters[selectedFilter]}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent aria-label="How" className="p-2">
-              <FilterChips<ActivityFilter>
+              </UI.Button>
+            </UI.PopoverTrigger>
+            <UI.PopoverContent aria-label="How" className="p-2">
+              <UI.FilterChips<ActivityFilter>
                 label="How"
                 {...chips}
                 options={(["agent_reported", "policy_auto", "warrant_governed"] as const).map(
                   option,
                 )}
               />
-            </PopoverContent>
-          </Popover>
+            </UI.PopoverContent>
+          </UI.Popover>
         </div>
       </ListFilter>
-      {!feed.error && feed.data && feed.data.filter && feed.data.filter !== filter && (
+      {!feed.error && feed.data && feed.data.filter && feed.data.filter !== queryFilter && (
         <p role="status">Showing the last loaded view · {filters[feed.data.filter]}</p>
       )}
 
       {feed.error &&
         (feed.data ? (
-          <RefreshNotice
+          <workspace.RefreshNotice
             resource={feed}
             title="Could not refresh activity"
             detail="Showing the last loaded actions and feedback."
           />
         ) : (
-          <LoadFailure
+          <workspace.LoadFailure
             resource={{ ...feed, refresh: retry }}
             title="Could not load activity"
             className="md:pt-9"
@@ -248,7 +248,7 @@ export default function ActivityPage() {
         ))}
 
       {recent.error && (
-        <RefreshNotice
+        <workspace.RefreshNotice
           resource={recent}
           title="Could not load activity receipts"
           detail="Open an action to review its details."
@@ -257,15 +257,16 @@ export default function ActivityPage() {
       {id &&
         !pinned &&
         (detail.error ? (
-          <Notice
+          <workspace.Notice
+            muted={detail.issue === "slow"}
             action={
               <div className="flex flex-wrap justify-end gap-2 max-sm:basis-full">
-                <Button size="sm" onClick={() => select("")}>
+                <UI.Button size="sm" onClick={() => select("")}>
                   Back to activity
-                </Button>
-                <Button size="sm" onClick={detail.refresh}>
+                </UI.Button>
+                <UI.Button size="sm" onClick={detail.refresh}>
                   Try again
-                </Button>
+                </UI.Button>
               </div>
             }
           >
@@ -273,18 +274,26 @@ export default function ActivityPage() {
               {detail.issue === "slow" ? "Still loading" : "Could not load this action"}
             </strong>{" "}
             {detail.issue === "missing" ? "Action not found." : detail.error}
-          </Notice>
+          </workspace.Notice>
         ) : (
-          !action && <Load resource={detail} />
+          !action && <workspace.Load resource={detail} />
         ))}
-      {feed.data && !rows.length && (
-        <EmptyState
+      {actor && (
+        <small role="status">
+          Of the latest 100 actions, only those with {actor} activity among the latest 200 receipts
+          appear here. The listed agent proposed the action.
+          {outside && ` Some ${actor} activity relates to actions outside this list.`}
+          {!recent.data && !recent.error && " Loading receipts."}
+        </small>
+      )}
+      {feed.data && (!actor || recent.data) && !rows.length && (
+        <UI.EmptyState
           className="md:pt-9"
           icon={filtered ? <Search /> : <Clock />}
-          title={filtered ? "No matching activity" : "No activity yet"}
+          title={filtered ? "No matches in loaded actions" : "No activity yet"}
           description={
             filtered
-              ? "Check the spelling or remove a filter."
+              ? "Try another search or clear the filters."
               : "Actions will appear here when agents report work."
           }
           secondaryLabel={filtered ? "Clear search" : undefined}
@@ -385,16 +394,16 @@ export default function ActivityPage() {
                     return (
                       <tr key={a.id} aria-current={a.id === id || undefined}>
                         <td data-phone="secondary">
-                          <TableName>{agentLabel(a, actions)}</TableName>
+                          <TableName agent>{workspace.agentLabel(a, actions)}</TableName>
                           {store && <span className="compact"> · {store}</span>}
                         </td>
                         <td data-phone="primary">
                           <button
                             data-slot="table-open"
-                            aria-label={"Open " + label(a)}
+                            aria-label={"Open " + workspace.label(a)}
                             onClick={() => review(a)}
                           >
-                            {label(a)}
+                            {workspace.label(a)}
                           </button>
                           <div className="aui-table__detail">
                             {fmt.actionStatus(a) === "denied"
@@ -409,8 +418,8 @@ export default function ActivityPage() {
                         <td data-compact-hidden="">{store || "-"}</td>
                         <td data-phone="state">{activityState(a, true)}</td>
                         <td data-phone="value">
-                          <time title={date(a.createdAt)} dateTime={a.createdAt}>
-                            {activityTime(a.createdAt)}
+                          <time title={workspace.date(a.createdAt)} dateTime={a.createdAt}>
+                            {activityTime(a)}
                           </time>
                         </td>
                         <td data-phone="actions" data-align="right">
@@ -433,13 +442,13 @@ export default function ActivityPage() {
                               Receipt
                             </Link>
                           ) : a.status === "succeeded" && !recent.data ? (
-                            <span className="text-ds-muted">
+                            <span className="receipt-availability text-ds-muted">
                               {recent.error ? "Unavailable" : "Loading"}
                             </span>
                           ) : (
-                            <Button size="sm" disabled={a.id === id} onClick={() => review(a)}>
+                            <UI.Button size="sm" disabled={a.id === id} onClick={() => review(a)}>
                               Review
-                            </Button>
+                            </UI.Button>
                           )}
                         </td>
                       </tr>
@@ -465,7 +474,7 @@ export default function ActivityPage() {
         </div>
       )}
       {!feed.error || feed.data ? (
-        <small>The last 100 actions that match · Up to 200 recent feedback entries.</small>
+        <small>Up to 100 recent actions · Up to 200 recent feedback entries.</small>
       ) : null}
       {action && (
         <Coach
@@ -497,16 +506,16 @@ function Coach({
   close: () => void;
   saved: (s: string) => void;
 }) {
-  const { org } = useWorkspace();
+  const { org } = workspace.useWorkspace();
   const [signal, setSignal] = useState<CockpitFeedbackSignal>("direct");
   const [reason, setReason] = useState<CockpitFeedbackReasonCode>();
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const dirty = !!(note || reason || signal !== "direct");
-  const leaveDialog = useGuard(dirty);
+  const leaveDialog = workspace.useGuard(dirty);
   function cancel() {
-    if (!busy) requestLeave(close);
+    if (!busy) workspace.requestLeave(close);
   }
   const evidence = extractSafeEvidence(a),
     trace = safeTraceUrl(a);
@@ -535,23 +544,23 @@ function Coach({
       onClose={cancel}
       footer={
         <>
-          <Button onClick={cancel}>Cancel</Button>
-          <Button
+          <UI.Button onClick={cancel}>Cancel</UI.Button>
+          <UI.Button
             variant="primary"
             disabled={busy || org.role === "viewer" || note.trim().length > 1000}
             onClick={save}
           >
             {busy ? "Saving" : "Save"}
-          </Button>
+          </UI.Button>
         </>
       }
     >
       <div className="stack feedback-form" data-unsaved={dirty}>
         {leaveDialog}
-        <strong>{label(a)}</strong>
+        <strong>{workspace.label(a)}</strong>
         <div className="text-ds-muted text-[0.8125rem]">
           <p>
-            {a.agentName || a.agentId} · {date(a.createdAt)}
+            {a.agentName || a.agentId} · {workspace.date(a.createdAt)}
           </p>
           <p>
             {a.target}
@@ -563,8 +572,7 @@ function Coach({
             {a.policyViolation ? "Alert" : a.attestation ? filters[a.attestation] : "Not known"}
           </p>
         </div>
-        {a.rationale}
-        {a.outcome?.summary}
+        {[a.rationale, a.outcome?.summary].filter(Boolean).join(" ")}
         {a.policyReason && <p>{fmt.alertDescription(a)}</p>}
         {evidence && <EvidenceThumb {...evidence} className="h-16 w-24" />}
         {trace && (
@@ -573,7 +581,7 @@ function Coach({
           </a>
         )}
 
-        <FilterChips
+        <UI.FilterChips
           label="Your view"
           value={signal}
           onValueChange={setSignal}
@@ -583,8 +591,9 @@ function Coach({
           }))}
         />
         <h2>Reason, optional</h2>
-        <FilterChips
+        <UI.FilterChips
           label="Reason"
+          className="gap-2! max-w-[20.75rem]"
           value={reason ?? ""}
           onValueChange={(v) => setReason(v === reason || !v ? undefined : v)}
           options={[
@@ -594,7 +603,7 @@ function Coach({
         />
         <label>
           Note, optional
-          <Textarea rows={4} value={note} onChange={(e) => setNote(e.target.value)} />
+          <UI.Textarea rows={4} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
         <small role={note.trim().length > 1000 ? "alert" : undefined}>Up to 1,000 characters</small>
         {feedback && <small>Previous feedback · {feedback}</small>}
@@ -602,7 +611,7 @@ function Coach({
           <Link
             className={
               feedback
-                ? "underline text-[0.8125rem] text-ds-muted font-medium"
+                ? "mt-2 underline text-[0.8125rem] text-ds-muted font-medium"
                 : "underline text-[0.8125rem] text-ds-dim"
             }
             href={withOrgParam("/ledger?receipt=" + receipt, org.id)}
@@ -620,7 +629,7 @@ function Coach({
             {fmt.formatSentence(error)}
           </p>
         )}
-        <Disclosure summary="For developers">
+        <UI.Disclosure summary="For developers">
           <Link
             className="underline"
             href={withOrgParam("/requests?action=" + encodeURIComponent(a.id), org.id)}
@@ -628,7 +637,7 @@ function Coach({
             View request
           </Link>
           <pre>{JSON.stringify(a, null, 2)}</pre>
-        </Disclosure>
+        </UI.Disclosure>
       </div>
     </Panel>
   );

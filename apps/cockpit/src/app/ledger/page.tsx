@@ -11,21 +11,7 @@ import { Button, Facts, DataTable, FilterChips, Badge, Disclosure } from "@archw
 import { RouteButton } from "../../components/route-button";
 import { failure, cockpitApi, type CockpitReceipt } from "../../lib/api";
 import * as fmt from "../../lib/format";
-import {
-  date,
-  actorName,
-  label,
-  violationBadge,
-  matches,
-  useWorkspace,
-  usePageRead,
-  useResource,
-  useRecordParam,
-  LoadFailure,
-  Load,
-  LoadingLine,
-  Notice,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 import { withOrgParam } from "../../lib/org-selection";
 
 const actorLabel = (value: string) =>
@@ -39,7 +25,7 @@ const actorLabel = (value: string) =>
 const receiptSearchText = (r: CockpitReceipt) =>
   fmt.humanizeReceiptVerb(r.verb).label + (fmt.reportedReceipt(r) ? " " + fmt.violationLabel : "");
 function receiptBadge(r: CockpitReceipt) {
-  if (fmt.reportedReceipt(r)) return violationBadge(r.body["outcomeStatus"]);
+  if (fmt.reportedReceipt(r)) return workspace.violationBadge(r.body["outcomeStatus"]);
   const { tone, label: text } = fmt.humanizeReceiptVerb(r.verb);
   return <Badge tone={tone === "neutral" ? "idle" : tone}>{text}</Badge>;
 }
@@ -48,19 +34,19 @@ export default function LedgerPage() {
     org: { id: orgId },
     user,
     requests,
-  } = useWorkspace();
+  } = workspace.useWorkspace();
   const [exportError, setExportError] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("");
   const [actor, setActor] = useState("");
-  const [id, select, remember] = useRecordParam("receipt");
+  const [id, select, remember] = workspace.useRecordParam("receipt");
   const [more, setMore] = useState<CockpitReceipt[]>([]);
-  const ledger = useResource(
+  const ledger = workspace.useResource(
     useCallback(() => cockpitApi.listReceipts(orgId, { limit: 200, verify: true }), [orgId]),
   );
-  const { notice, retry } = usePageRead(ledger);
-  const recent = useResource(
+  const { notice, retry } = workspace.usePageRead(ledger);
+  const recent = workspace.useResource(
     useCallback(() => cockpitApi.listActions(orgId, { limit: 100 }), [orgId]),
   );
   const list = fmt.newestFirst(
@@ -68,7 +54,7 @@ export default function LedgerPage() {
   );
   const found = list.find((r) => String(r.seq) === id);
   const validSequence = Number.isSafeInteger(+id) && +id > 0;
-  const single = useResource(
+  const single = workspace.useResource(
     useCallback(
       () =>
         id && !found && validSequence
@@ -80,14 +66,22 @@ export default function LedgerPage() {
   const record = found ?? single.data?.receipts.find((r) => String(r.seq) === id);
   const verification = ledger.data?.verification;
   const known = [...(recent.data?.actions ?? []), ...(requests.data?.actions ?? [])];
-  const by = (r: CockpitReceipt) => actorName(r, user, known);
-  const store = known.find((a) => a.id === record?.actionId)?.input["storeName"];
+  const by = (r: CockpitReceipt) => workspace.actorName(r, user, known);
+  const linked = known.find((a) => a.orgId === orgId && a.id === record?.actionId);
+  const store = linked?.input["storeName"];
+  const result =
+    linked &&
+    (linked.status === "succeeded" || linked.status === "failed") &&
+    record?.verb === "action." + linked.status &&
+    record.payloadSha256 === linked.payloadSha256
+      ? linked.outcome?.summary?.trim()
+      : undefined;
   const approval =
     record?.actionId &&
     list.find(
       (r) => r.actionId === record.actionId && r.verb === "action.approved" && r.seq <= record.seq,
     );
-  const names = new Map(recent.data?.actions.map((a) => [a.id, label(a)]));
+  const names = new Map(recent.data?.actions.map((a) => [a.id, workspace.label(a)]));
   const about = (r: CockpitReceipt) =>
     r.actionId
       ? names.get(r.actionId) || r.actionId
@@ -98,8 +92,9 @@ export default function LedgerPage() {
     (r) =>
       (!actor || actor === r.actorType) &&
       (!filter || filter === r.verb) &&
-      matches(q, r.seq, about(r), by(r), receiptSearchText(r), r.subjectRef, r.actionId),
+      workspace.matches(q, r.seq, about(r), by(r), receiptSearchText(r), r.subjectRef, r.actionId),
   );
+  const reportBesidePanel = record && rows.some(fmt.reportedReceipt);
   const [busy, setBusy] = useState(false);
   async function showMore() {
     setBusy(true);
@@ -141,11 +136,11 @@ export default function LedgerPage() {
         <div role="alert" className="stack">
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ds-line px-3 py-2">
             <TriangleAlert size={16} aria-hidden />
-            <div className="min-w-0 flex-1 text-ds-foreground">
+            <div className="min-w-0 flex-1 max-sm:basis-[calc(100%-1.5rem)] text-ds-foreground">
               {!problems.length && <strong>Receipt chain check failed. </strong>}
               {problems.map((problem, i) => (
                 <span key={i}>
-                  <strong>{problem.title}</strong> {problem.detail}{" "}
+                  <strong className="mr-1.5">{problem.title}</strong> {problem.detail}{" "}
                 </span>
               ))}
               <span className="text-[0.8125rem] text-ds-muted">
@@ -168,7 +163,7 @@ export default function LedgerPage() {
           Export
         </Button>
       </PageActions>
-      {ledger.data && ledger.error && <Load resource={ledger} />}
+      {ledger.data && ledger.error && <workspace.Load resource={ledger} />}
       {check}
 
       <ListFilter
@@ -202,7 +197,7 @@ export default function LedgerPage() {
         />
       </ListFilter>
       {exportError && (
-        <Notice
+        <workspace.Notice
           action={
             <Button size="sm" onClick={() => downloadBundle(orgId, setExportError)}>
               Try export again
@@ -213,14 +208,15 @@ export default function LedgerPage() {
           {exportError.startsWith("Could not export receipts.")
             ? exportError.replace("Could not export receipts.", "")
             : exportError}
-        </Notice>
+        </workspace.Notice>
       )}
       {id &&
         !record &&
         (single.data === undefined && !single.error ? (
-          <LoadingLine>Loading receipt {id}</LoadingLine>
+          <workspace.LoadingLine>Loading receipt {id}</workspace.LoadingLine>
         ) : (
-          <Notice
+          <workspace.Notice
+            muted={single.issue === "slow"}
             action={
               <div className="flex flex-wrap justify-end gap-2 max-sm:basis-full">
                 <Button size="sm" onClick={() => select("")}>
@@ -244,10 +240,10 @@ export default function LedgerPage() {
                 <span className="text-ds-muted">{single.error}</span>
               </>
             )}
-          </Notice>
+          </workspace.Notice>
         ))}
       {error && (
-        <Notice
+        <workspace.Notice
           action={
             <Button autoFocus size="sm" disabled={busy} onClick={showMore}>
               Try again
@@ -263,17 +259,17 @@ export default function LedgerPage() {
               : list.length + " receipts still loaded."}{" "}
             {error.replace(/^Could not load more receipts\. ?/, "")}
           </span>
-        </Notice>
+        </workspace.Notice>
       )}
       {!ledger.data && ledger.error ? (
-        <LoadFailure
+        <workspace.LoadFailure
           resource={{ ...ledger, refresh: retry }}
           title="Could not load receipts"
           className="md:pt-9"
         />
       ) : ledger.data && !rows.length ? (
         <EmptyState
-          className={verification ? "md:pt-0" : "md:pt-9"}
+          className={!list.length ? "md:pt-[5.75rem]" : verification ? "md:pt-0" : "md:pt-9"}
           icon={list.length ? <Search /> : <Receipt />}
           title={list.length ? "No matching receipts" : "No receipts yet"}
           secondaryLabel={q || filter || actor ? "Clear search" : undefined}
@@ -302,7 +298,7 @@ export default function LedgerPage() {
             {
               id: "receipt",
               label: "Receipt",
-              width: "14%",
+              width: reportBesidePanel ? "5.5rem" : "14%",
               cell: (r) => (
                 <>
                   <span className="compact">Receipt </span>
@@ -321,6 +317,7 @@ export default function LedgerPage() {
             {
               id: "what",
               label: "What happened",
+              width: reportBesidePanel ? "11rem" : undefined,
               cell: receiptBadge,
               phone: "state",
             },
@@ -330,7 +327,7 @@ export default function LedgerPage() {
               id: "when",
               label: "When",
               width: "21%",
-              cell: (r) => date(r.createdAt),
+              cell: (r) => workspace.date(r.createdAt),
               align: "right",
               phone: "value",
             },
@@ -374,6 +371,7 @@ export default function LedgerPage() {
               </Button>
               <Button
                 size="sm"
+                className="ml-6 max-sm:ml-1"
                 aria-label="Download receipt"
                 onClick={() => saveJson(record, "receipt-" + record.seq + ".json")}
               >
@@ -384,7 +382,7 @@ export default function LedgerPage() {
         >
           <div className="stack">
             {receiptBadge(record)}
-            <Load resource={ledger} />
+            <workspace.Load resource={ledger} />
             <strong>{about(record)}</strong>
             <Facts
               className="[&_dt]:shrink-0 [&_dt]:whitespace-nowrap [&_dd]:min-w-0"
@@ -409,9 +407,11 @@ export default function LedgerPage() {
                     ? "Development key created"
                     : keyPrefix.startsWith("al_live_")
                       ? "Live key created"
-                      : receiptBadge(record),
+                      : result
+                        ? `From the request (not checked with this receipt) · ${result}`
+                        : receiptBadge(record),
                 },
-                { label: "When", value: date(record.createdAt) },
+                { label: "When", value: workspace.date(record.createdAt) },
                 {
                   label: "Checked",
                   value: (

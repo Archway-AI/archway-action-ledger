@@ -1,32 +1,14 @@
 "use client";
+import * as UI from "@archwayai/ui/ui";
 import { TableName } from "../../components/table-name";
 import { downloadFeedback } from "../../lib/exports";
 import { useCallback } from "react";
 import { PageActions } from "@archwayai/ui/frame";
 import { Clock } from "lucide-react";
-import {
-  EmptyState,
-  DataTable,
-  Badge,
-  MetricStrip,
-  Button,
-  Card,
-  CardHeader,
-  CardTitle,
-} from "@archwayai/ui/ui";
 import Link from "next/link";
 import { cockpitApi, type BriefResponse } from "../../lib/api";
 import { humanizeReasonCode, humanizeStatus } from "../../lib/format";
-import {
-  agentLabel,
-  date,
-  words,
-  useWorkspace,
-  usePageRead,
-  useResource,
-  LoadFailure,
-  Load,
-} from "../../components/workspace";
+import * as workspace from "../../components/workspace";
 import { withOrgParam } from "../../lib/org-selection";
 function formatDecisionSummary(d: BriefResponse["notableDecisions"][number]): string {
   const verdict =
@@ -36,7 +18,7 @@ function formatDecisionSummary(d: BriefResponse["notableDecisions"][number]): st
         ? "Declined"
         : humanizeStatus(d.verdict);
   const reason = d.declineReason ? `, ${humanizeReasonCode(d.declineReason)}` : "";
-  return `${verdict.toLowerCase()} “${words(d.action)} on ${d.target}”${reason}`;
+  return `${verdict.toLowerCase()} “${workspace.words(d.action)} on ${d.target}”${reason}`;
 }
 const rung = {
   shadow: "Observe only",
@@ -45,23 +27,23 @@ const rung = {
   auto_demoted: "Stepped back",
 };
 export default function BriefPage() {
-  const { org } = useWorkspace();
-  const resource = useResource(useCallback(() => cockpitApi.getBrief(org.id), [org.id]));
-  const { notice, retry } = usePageRead(resource);
+  const { org } = workspace.useWorkspace();
+  const resource = workspace.useResource(useCallback(() => cockpitApi.getBrief(org.id), [org.id]));
+  const { notice, retry } = workspace.usePageRead(resource);
   const brief = resource.data;
   const error = /^Could not load (the )?brief\.?$/i.test(resource.error)
     ? "Try again to see organization totals and recent decisions."
     : resource.error;
   const toolbar = (
     <PageActions>
-      <Button
+      <UI.Button
         variant="secondary"
         onClick={() => {
           downloadFeedback(cockpitApi.feedbackExportUrl(org.id));
         }}
       >
         Export feedback
-      </Button>
+      </UI.Button>
     </PageActions>
   );
   if (!brief)
@@ -69,7 +51,7 @@ export default function BriefPage() {
       <>
         {toolbar}
         {notice}
-        <LoadFailure
+        <workspace.LoadFailure
           resource={{ ...resource, error, refresh: retry }}
           title="Could not load the Brief"
         />
@@ -77,20 +59,20 @@ export default function BriefPage() {
     ) : (
       <div className="stack">
         {notice}
-        <MetricStrip
-          className="max-sm:grid-cols-2"
+        <UI.MetricStrip
+          className="max-sm:grid-cols-2 max-sm:[&>*:last-child]:col-span-2"
           label="Organization totals"
           items={["Succeeded", "Logged", "Waiting", "Policy alerts", "Good calls"].map((label) => ({
             label,
             value: "···",
           }))}
         />
-        <Load resource={resource} />
+        <workspace.Load resource={resource} />
       </div>
     );
   const rows = brief.notableDecisions.map((d) => ({
     id: d.id,
-    timeLabel: date(d.createdAt),
+    timeLabel: workspace.date(d.createdAt),
     actorLabel: /^(usr_|console:)/.test(d.actorLabel) ? "A person" : d.actorLabel,
     channel: d.channel === "slack" ? "Slack" : "Action Ledger",
     summary: formatDecisionSummary(d),
@@ -100,8 +82,8 @@ export default function BriefPage() {
     <div className="stack" data-read-only="true">
       {toolbar}
       {notice}
-      <MetricStrip
-        className="max-sm:grid-cols-2"
+      <UI.MetricStrip
+        className="max-sm:grid-cols-2 max-sm:[&>*:last-child]:col-span-2"
         label="Organization totals"
         items={[
           { label: "Succeeded", value: brief.counts["succeeded"] ?? 0 },
@@ -111,9 +93,11 @@ export default function BriefPage() {
           {
             label: "Good calls",
             value: brief.feedbackCounts ? (brief.feedbackCounts["reinforce"] ?? 0) : "-",
-            caption: brief.feedbackCounts
-              ? (brief.feedbackCounts["correct"] ?? 0) + " marked needs change"
-              : "",
+            caption: brief.feedbackCounts && (
+              <span className="text-[0.8125rem] leading-[1.125rem] text-ds-dim [[data-ds-mode=light]_&]:text-[#78716c]">
+                {brief.feedbackCounts["correct"] ?? 0} marked needs change
+              </span>
+            ),
           },
         ]}
       />
@@ -121,24 +105,30 @@ export default function BriefPage() {
       {!brief.autonomyRollup ? (
         <p>Agent reviews unavailable.</p>
       ) : !brief.autonomyRollup.length ? (
-        <EmptyState
+        <UI.EmptyState
+          className="max-sm:min-h-0! max-sm:py-3!"
           icon={<Clock />}
           title="No agent work yet"
           description="Reviews will appear after work is recorded."
         />
       ) : (
-        <DataTable
+        <UI.DataTable
           label="Agent reviews"
           rows={brief.autonomyRollup ?? []}
           rowId={(r) => JSON.stringify([r.agentId, r.action])}
           columns={[
-            { id: "work", label: "Kind of work", cell: (r) => words(r.action), phone: "primary" },
+            {
+              id: "work",
+              label: "Kind of work",
+              cell: (r) => workspace.words(r.action),
+              phone: "primary",
+            },
             {
               id: "agent",
               label: "Agent",
               cell: (r) => (
                 <>
-                  <TableName>{agentLabel(r, brief.autonomyRollup ?? [])}</TableName>
+                  <TableName>{workspace.agentLabel(r, brief.autonomyRollup ?? [])}</TableName>
                   <span className="compact">
                     {" "}
                     · {r.totalActions} {r.totalActions === 1 ? "action" : "actions"} ·{" "}
@@ -166,11 +156,11 @@ export default function BriefPage() {
                 r.verdict.reason === "stay" ? (
                   "-"
                 ) : (
-                  <Badge tone={r.verdict.reason === "eligible_for_graduation" ? "idle" : "warn"}>
+                  <UI.Badge tone={r.verdict.reason === "eligible_for_graduation" ? "idle" : "warn"}>
                     {r.verdict.reason === "eligible_for_graduation"
                       ? "Review for promotion"
                       : "Check the rule"}
-                  </Badge>
+                  </UI.Badge>
                 ),
               detail: (r) =>
                 r.verdict.nextRung !== r.currentRung ? rung[r.verdict.nextRung] : null,
@@ -181,10 +171,10 @@ export default function BriefPage() {
       {brief.autonomyRollup?.length ? (
         <small>Good: approvals and good calls out of all reviews. "Not now" does not count.</small>
       ) : null}
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent decisions by people</CardTitle>
-        </CardHeader>
+      <UI.Card>
+        <UI.CardHeader>
+          <UI.CardTitle>Recent decisions by people</UI.CardTitle>
+        </UI.CardHeader>
         {rows.length ? (
           rows.map((row) => (
             <div
@@ -216,7 +206,7 @@ export default function BriefPage() {
             No decisions yet.
           </p>
         )}
-      </Card>
+      </UI.Card>
     </div>
   );
 }

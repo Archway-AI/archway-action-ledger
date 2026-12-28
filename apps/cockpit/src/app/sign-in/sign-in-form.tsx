@@ -75,7 +75,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
             variant="secondary"
             disabled={googlePending}
             onClick={() => void onGoogleSignIn()}
-            className="w-full justify-center gap-2"
+            className="h-10 w-full justify-center gap-2"
           >
             {googlePending ? "Redirecting to Google..." : "Continue with Google"}
           </Button>
@@ -110,7 +110,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
               {error}
             </p>
           ) : null}
-          <Button type="submit" variant="primary" disabled={googlePending}>
+          <Button className="h-10" type="submit" variant="primary" disabled={googlePending}>
             Sign in
           </Button>
         </form>

@@ -13,7 +13,7 @@ export const ruleModes = {
   require_approval: "Ask a person",
 };
 
-export type BadgeTone = "ok" | "neutral" | "warn" | "err";
+export type BadgeTone = "ok" | "neutral" | "warn" | "err" | "bad";
 
 const STATUS_LABELS: Record<string, string> = {
   pending_approval: "Needs approval",
@@ -55,8 +55,8 @@ const RECEIPT_VERBS: Record<string, { readonly label: string; readonly tone: Bad
   "action.proposed": { label: "Proposed", tone: "neutral" },
   "action.recorded": { label: "Logged", tone: "neutral" },
   "action.approved": { label: "Approved", tone: "ok" },
-  "action.declined": { label: "Declined", tone: "warn" },
-  "action.denied": { label: "Blocked", tone: "err" },
+  "action.declined": { label: "Declined", tone: "neutral" },
+  "action.denied": { label: "Blocked", tone: "bad" },
   "action.warrant_issued": { label: "Authorized", tone: "ok" },
   "action.succeeded": { label: "Completed", tone: "ok" },
   "action.failed": { label: "Failed", tone: "err" },
@@ -140,7 +140,7 @@ export function actionStatus(a: CockpitAction) {
 export function statusBadgeTone(status: string): BadgeTone | "idle" {
   if (["succeeded", "approved", "reconciled", "positive"].includes(status)) return "ok";
   if (["not_allowed", "failed", "denied", "negative"].includes(status)) return "err";
-  if (["outcome_unknown", "pending_approval", "declined"].includes(status)) return "warn";
+  if (["outcome_unknown", "pending_approval"].includes(status)) return "warn";
   return "idle";
 }
 

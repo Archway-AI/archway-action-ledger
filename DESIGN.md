@@ -46,3 +46,9 @@ Activity places each group heading above a separate card. Working and Done descr
 On phones, Create a key and Your view keep the shared bar above Back. The key form keeps its draft guard and opens the one-time key in a dialog after creation. Activity uses the same headings during loading as it does for results. Empty verified ledgers keep the checked count and omit the paging line.
 
 Stop switches places the source of the agent list above the roster. Other pages show up to two pause notices, always including the newest stop and any organization pause. A count links to the remaining reasons and controls on Stop switches. Back restores focus only to the button that opened the record.
+
+Activity filters Agents and People by the actor on linked events in the latest 200 receipts. An action can appear in both when an agent proposes it and a person decides. The listed agent remains the proposer. The other filters still describe authorization and alerts. On phones, Filter expands above the list and decision confirmations appear above the queue so warnings stay readable.
+
+An expired request on a phone groups its status, summary and target above the history. Completed and failed receipts show the linked outcome summary when the organization, action, payload and completion state agree.
+
+Agents and People compare the latest 100 actions with the latest 200 receipts. Flag receipts linked to actions outside the list and scope empty searches to loaded actions. Failed actions show their date and time after one day. Receipt details identify result text from the request separately from the receipt check.
