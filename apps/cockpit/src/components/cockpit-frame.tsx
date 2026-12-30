@@ -31,7 +31,7 @@ import {
   notifyOrgChanged,
   ORG_CHANGE_EVENT,
   readStoredOrgId,
-  readUrlOrgParam,
+  choiceQuery,
   resolveSelectedOrgId,
   withOrgParam,
   writeStoredOrgId,
@@ -59,11 +59,19 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const lock = useWriteLock();
-  const [user, setUser] = useState<MeResponse["user"]>();
-  const [userLabel, setUserLabel] = useState<string | null>(null);
-  const [signedOut, setSignedOut] = useState(false);
-  const [orgs, setOrgs] = useState<OrgSummary[]>([]);
-  const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
+  const params = useSearchParams();
+  const choice = choiceQuery(params);
+  const [account, setAccount] = useState<MeResponse | null>();
+  const user = account?.user;
+  const orgs = account?.orgs ?? [];
+  const userLabel = user?.name || user?.email || null;
+  const signedOut = account === null;
+  const [storedOrg, setStoredOrg] = useState<string | null>(readStoredOrgId);
+  const selectedOrgId = resolveSelectedOrgId(orgs, {
+    queryOrg: params.get("org"),
+    storedOrg,
+    choose: !!choice,
+  });
   const [signOutError, setSignOutError] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const [attempt, retry] = useState(0);
@@ -86,6 +94,11 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   }, [mode]);
 
   useEffect(() => {
+    if (pathname === "/sign-in") {
+      setAccount(undefined);
+      setSessionError("");
+      return;
+    }
     let active = true;
     const timer = setTimeout(() => {
       if (active && !userLabel)
@@ -96,26 +109,14 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
       .then((res) => {
         if (!active) return;
         setSessionError("");
-        setUser(res.user);
-        setUserLabel(res.user.name || res.user.email);
-        setSignedOut(false);
-        setOrgs(res.orgs);
-        const resolved = resolveSelectedOrgId(res.orgs, {
-          queryOrg: readUrlOrgParam(),
-          storedOrg: readStoredOrgId(),
-        });
-        setSelectedOrgId(resolved);
-        writeStoredOrgId(resolved);
+        setAccount(res);
       })
       .catch((e) => {
         if (!active) return;
         setSessionError(
           e instanceof ApiError && e.status === 401 ? "" : failure(e, "load your account"),
         );
-        setSignedOut(true);
-        setUserLabel(null);
-        setOrgs([]);
-        setSelectedOrgId(null);
+        setAccount(null);
       })
       .finally(() => clearTimeout(timer));
     return () => {
@@ -125,42 +126,27 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   }, [pathname, attempt]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const restore = () => {
-      const current = resolveSelectedOrgId(orgs, {
-        queryOrg: readUrlOrgParam(),
-        storedOrg: readStoredOrgId(),
-      });
-      setSelectedOrgId(current);
-      writeStoredOrgId(current);
-    };
-    window.addEventListener("popstate", restore);
-    const onOrgChange = (ev: Event) => {
-      const detail = (ev as CustomEvent<string>).detail;
-      if (typeof detail === "string" && detail.length > 0) {
-        setSelectedOrgId(detail);
-      }
-    };
-    window.addEventListener(ORG_CHANGE_EVENT, onOrgChange);
-    return () => {
-      window.removeEventListener(ORG_CHANGE_EVENT, onOrgChange);
-      window.removeEventListener("popstate", restore);
-    };
-  }, [orgs]);
+    if (!selectedOrgId) return;
+    setStoredOrg(selectedOrgId);
+    writeStoredOrgId(selectedOrgId);
+  }, [selectedOrgId]);
+
+  useEffect(() => {
+    const restore = (e: Event) => setStoredOrg((e as CustomEvent<string>).detail);
+    window.addEventListener(ORG_CHANGE_EVENT, restore);
+    return () => window.removeEventListener(ORG_CHANGE_EVENT, restore);
+  }, []);
 
   function onSelectOrg(nextOrgId: string) {
     requestLeave(() => {
-      setSelectedOrgId(nextOrgId);
       notifyOrgChanged(nextOrgId);
-      if (typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        params.set("org", nextOrgId);
-        for (const k of ["action", "receipt", "agent", "rule", "new", "pause"]) params.delete(k);
-        const qs = params.toString();
-        const target = `${pathname}${qs ? `?${qs}` : ""}`;
-        window.history.replaceState(null, "", target);
-        router.replace(target);
-      }
+      if (choice) return router.replace(withOrgParam("/requests", nextOrgId));
+      const next = new URLSearchParams(window.location.search);
+      next.set("org", nextOrgId);
+      for (const k of ["action", "receipt", "agent", "rule", "new", "pause"]) next.delete(k);
+      const target = `${pathname}?${next}`;
+      window.history.replaceState(null, "", target);
+      router.replace(target);
     });
   }
 
@@ -180,10 +166,8 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     } finally {
       lock.release();
     }
-    setSignedOut(true);
-    setUserLabel(null);
-    setOrgs([]);
-    setSelectedOrgId(null);
+    setAccount(null);
+    setStoredOrg(null);
     writeStoredOrgId(null);
     router.push("/sign-in");
   }
@@ -222,7 +206,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           title="Sign in to Action Ledger"
           description="Sign in to see your organization’s requests."
           primaryLabel="Sign in"
-          primaryHref="/sign-in"
+          primaryHref={"/sign-in" + choice}
         />
       ) : sessionError ? (
         <EmptyState
@@ -236,8 +220,25 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           primaryLabel="Try again"
           onPrimary={() => retry((v) => v + 1)}
           secondaryLabel="Sign in"
-          secondaryHref="/sign-in"
+          secondaryHref={"/sign-in" + choice}
         />
+      ) : choice && orgs.length ? (
+        <EmptyState
+          icon={<Lock />}
+          title="Choose an organization"
+          description="Action Ledger could not match this Console link. Select the organization whose approvals you want to see."
+        >
+          {orgs.map((o) => (
+            <Button
+              key={o.id}
+              variant="secondary"
+              className="h-auto min-h-10 max-w-full whitespace-normal"
+              onClick={() => onSelectOrg(o.id)}
+            >
+              {o.name} · {o.slug}
+            </Button>
+          ))}
+        </EmptyState>
       ) : userLabel && !org ? (
         <EmptyState
           icon={<Lock />}
@@ -365,10 +366,10 @@ function OrganizationFrame({
         currentId: page.id,
         ...(org && (page === GENERAL || page === EXPORT)
           ? { back: { label: "Action Ledger", href: withOrgParam("/requests", org.id) } }
-          : userLabel
+          : org
             ? { settings: { ...link(GENERAL), label: "Action Ledger settings" } }
             : {}),
-        groups: !userLabel
+        groups: !org
           ? []
           : page === GENERAL || page === EXPORT
             ? [{ items: [GENERAL, EXPORT].map(link) }]

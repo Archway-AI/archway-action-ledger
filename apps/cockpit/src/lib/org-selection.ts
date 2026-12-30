@@ -10,20 +10,21 @@ export const ORG_CHANGE_EVENT = "al:org-change";
 
 export function resolveSelectedOrgId(
   orgs: readonly OrgSummary[],
-  opts: { readonly queryOrg?: string | null; readonly storedOrg?: string | null } = {},
+  opts: {
+    readonly choose?: boolean;
+    readonly queryOrg?: string | null;
+    readonly storedOrg?: string | null;
+  } = {},
 ): string | null {
-  if (orgs.length === 0) return null;
+  if (opts.choose) return null;
   const query = opts.queryOrg?.trim() || null;
-  if (query) {
-    const byQuery = orgs.find((o) => o.id === query || o.slug === query);
-    if (byQuery) return byQuery.id;
-  }
-  const stored = opts.storedOrg?.trim() || null;
-  if (stored) {
-    const byStored = orgs.find((o) => o.id === stored);
-    if (byStored) return byStored.id;
-  }
-  return orgs[0]?.id ?? null;
+  return (
+    orgs.find((o) => o.id === query)?.id ??
+    orgs.find((o) => o.slug === query)?.id ??
+    orgs.find((o) => o.id === opts.storedOrg?.trim())?.id ??
+    orgs[0]?.id ??
+    null
+  );
 }
 
 export function withOrgParam(href: string, orgId: string | null): string {
@@ -35,13 +36,12 @@ export function withOrgParam(href: string, orgId: string | null): string {
   const path = qIdx >= 0 ? base.slice(0, qIdx) : base;
   const params = new URLSearchParams(qIdx >= 0 ? base.slice(qIdx + 1) : "");
   params.set("org", orgId);
-  const qs = params.toString();
-  return `${path}${qs ? `?${qs}` : ""}${hash}`;
+  return `${path}?${params}${hash}`;
 }
 
-export function readUrlOrgParam(): string | null {
-  if (typeof window === "undefined") return null;
-  return new URLSearchParams(window.location.search).get("org") || null;
+// The cockpit has no mapping from Console IDs to memberships. Carry only the need to choose.
+export function choiceQuery(params: Pick<URLSearchParams, "has">): string {
+  return params.has("org_id") || params.has("chooseOrg") ? "?chooseOrg=1" : "";
 }
 
 export function readStoredOrgId(): string | null {

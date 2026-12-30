@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "@fontsource-variable/instrument-sans";
 import "@fontsource-variable/geist-mono";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import "./globals.css";
 import { CockpitFrame } from "../components/cockpit-frame";
 
@@ -20,7 +20,9 @@ export default function RootLayout({ children }: { readonly children: ReactNode 
       data-ds-mode="light"
     >
       <body className="min-h-screen antialiased">
-        <CockpitFrame>{children}</CockpitFrame>
+        <Suspense fallback={<p role="status">Loading account</p>}>
+          <CockpitFrame>{children}</CockpitFrame>
+        </Suspense>
       </body>
     </html>
   );

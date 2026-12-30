@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { choiceQuery } from "../../lib/org-selection";
 import { Button, Input, Label } from "@archwayai/ui/ui";
 import { useWriteLock } from "../../lib/use-write-lock";
 import { ApiError, failure, cockpitApi } from "../../lib/api";
@@ -15,6 +16,8 @@ export interface SignInFormProps {
 export function SignInForm({ googleEnabled, initialError = null }: SignInFormProps) {
   const lock = useWriteLock();
   const router = useRouter();
+  const choice = choiceQuery(useSearchParams());
+  const destination = "/requests" + choice;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [googlePending, setGooglePending] = useState(false);
@@ -28,7 +31,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
     setError(null);
     try {
       await cockpitApi.signIn(email, password);
-      router.push("/requests");
+      router.push(destination);
     } catch (err) {
       setInvalid(err instanceof ApiError && err.status === 401);
       setError(failure(err, "sign in"));
@@ -44,13 +47,13 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
     setGooglePending(true);
     try {
       const origin = typeof window !== "undefined" ? window.location.origin : "";
-      const res = await cockpitApi.signInWithGoogle("/requests", "/sign-in");
+      const res = await cockpitApi.signInWithGoogle(destination, "/sign-in" + choice);
       if (res.url && isSafeOAuthRedirectUrl(res.url, origin)) {
         window.location.assign(res.url);
         return;
       }
       if (!res.redirect) {
-        router.push("/requests");
+        router.push(destination);
         return;
       }
       setError("Google sign-in returned an unexpected redirect URL.");

@@ -1,10 +1,15 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import HomePage from "./app/page";
+import { choiceQuery, resolveSelectedOrgId, withOrgParam } from "./lib/org-selection";
 import { CockpitFrame, OrganizationPage } from "./components/cockpit-frame";
 
 const place = vi.hoisted(() => ({ pathname: "/sign-in" }));
 vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(url);
+  },
   useSearchParams: () => new URLSearchParams("org=unavailable&receipt=1"),
   usePathname: () => place.pathname,
   useRouter: () => ({ push: () => {} }),
@@ -45,4 +50,44 @@ it("keeps identity loading distinct from a denied membership", () => {
   expect(html).toContain("Loading account");
   expect(html).not.toContain("Search Action Ledger");
   expect(html).not.toContain("Ask an administrator");
+});
+
+it("carries the need to choose through landing and sign-in without forwarding Console IDs", async () => {
+  for (const org_id of ["fieldwork", "", ["fieldwork", "other"]]) {
+    await expect(
+      HomePage({ searchParams: Promise.resolve({ org_id, org: "local" }) }),
+    ).rejects.toThrow(/^\/requests\?chooseOrg=1$/);
+  }
+  for (const query of ["org_id=fieldwork", "chooseOrg=1", "org_id=x&org=local"]) {
+    const choice = choiceQuery(new URLSearchParams(query));
+    expect("/sign-in" + choice).toBe("/sign-in?chooseOrg=1");
+    expect("/requests" + choiceQuery(new URLSearchParams(choice))).toBe("/requests?chooseOrg=1");
+  }
+  expect(choiceQuery(new URLSearchParams("org=fieldwork"))).toBe("");
+  await expect(HomePage({ searchParams: Promise.resolve({ org: "local" }) })).rejects.toThrow(
+    /^\/requests\?org=local$/,
+  );
+  await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/^\/requests$/);
+});
+
+it("does not use Console identifiers, a stored choice or the first membership before explicit selection", () => {
+  const orgs = [
+    { id: "local", slug: "fieldwork", name: "First", role: "owner" },
+    { id: "fieldwork", slug: "second", name: "Second", role: "member" },
+  ];
+  for (const query of ["org_id=fieldwork", "org_id=fieldwork&org=local", "chooseOrg=1"]) {
+    const params = new URLSearchParams(query);
+    const options = {
+      choose: !!choiceQuery(params),
+      queryOrg: params.get("org"),
+      storedOrg: "local",
+    };
+    expect(resolveSelectedOrgId(orgs, options)).toBeNull();
+    expect(resolveSelectedOrgId(orgs.slice(0, 1), options)).toBeNull();
+  }
+  const selected = new URL(withOrgParam("/requests", "fieldwork"), "https://example.test");
+  expect(resolveSelectedOrgId(orgs, { queryOrg: selected.searchParams.get("org") })).toBe(
+    "fieldwork",
+  );
+  expect(resolveSelectedOrgId(orgs, { queryOrg: "second" })).toBe("fieldwork");
 });
