@@ -61,6 +61,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const lock = useWriteLock();
   const params = useSearchParams();
   const choice = choiceQuery(params);
+  const signInHref = "/sign-in" + choice;
   const [account, setAccount] = useState<MeResponse | null>();
   const user = account?.user;
   const orgs = account?.orgs ?? [];
@@ -169,7 +170,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     setAccount(null);
     setStoredOrg(null);
     writeStoredOrgId(null);
-    router.push("/sign-in");
+    router.push(signInHref);
   }
 
   const modeSwitch: FrameAction = {
@@ -206,7 +207,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           title="Sign in to Action Ledger"
           description="Sign in to see your organization’s requests."
           primaryLabel="Sign in"
-          primaryHref={"/sign-in" + choice}
+          primaryHref={signInHref}
         />
       ) : sessionError ? (
         <EmptyState
@@ -220,13 +221,13 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           primaryLabel="Try again"
           onPrimary={() => retry((v) => v + 1)}
           secondaryLabel="Sign in"
-          secondaryHref={"/sign-in" + choice}
+          secondaryHref={signInHref}
         />
       ) : choice && orgs.length ? (
         <EmptyState
           icon={<Lock />}
           title="Choose an organization"
-          description="Action Ledger could not match this Console link. Select the organization whose approvals you want to see."
+          description="Select the organization whose approvals you want to see."
         >
           {orgs.map((o) => (
             <Button

@@ -1,18 +1,23 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { cockpitApi } from "./lib/api";
 import HomePage from "./app/page";
 import { choiceQuery, resolveSelectedOrgId, withOrgParam } from "./lib/org-selection";
 import { CockpitFrame, OrganizationPage } from "./components/cockpit-frame";
 
-const place = vi.hoisted(() => ({ pathname: "/sign-in" }));
+const place = vi.hoisted(() => ({
+  pathname: "/sign-in",
+  query: "org=unavailable&receipt=1",
+  push: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(url);
   },
-  useSearchParams: () => new URLSearchParams("org=unavailable&receipt=1"),
+  useSearchParams: () => new URLSearchParams(place.query),
   usePathname: () => place.pathname,
-  useRouter: () => ({ push: () => {} }),
+  useRouter: () => ({ push: place.push }),
 }));
 
 const firstPaint = (pathname: string) => {
@@ -90,4 +95,30 @@ it("does not use Console identifiers, a stored choice or the first membership be
     "fieldwork",
   );
   expect(resolveSelectedOrgId(orgs, { queryOrg: "second" })).toBe("fieldwork");
+});
+
+it.each([
+  ["chooseOrg=1", "/sign-in?chooseOrg=1"],
+  ["org_id=fieldwork&org=local", "/sign-in?chooseOrg=1"],
+  ["org=local", "/sign-in"],
+])("preserves the organization choice on sign-out from %s", async (query, expected) => {
+  const original = place.query;
+  const signOut = vi.spyOn(cockpitApi, "signOut").mockResolvedValue({ success: true });
+  let leave!: () => Promise<void>;
+  function FrameProbe() {
+    const frame = CockpitFrame({ children: null });
+    leave = frame.props.onSignOut;
+    return frame;
+  }
+  try {
+    place.pathname = "/requests";
+    place.query = query;
+    renderToStaticMarkup(createElement(FrameProbe));
+    await leave();
+    expect(place.push).toHaveBeenCalledExactlyOnceWith(expected);
+  } finally {
+    signOut.mockRestore();
+    place.query = original;
+    place.push.mockClear();
+  }
 });
