@@ -41,6 +41,7 @@ async function open(t, scenario) {
       amountCents: 5200,
       currency: "USD",
     });
+  let signedIn = scenario?.endpoint !== "social" && scenario?.endpoint !== "email";
   let savedFeedback;
   const counts = { keys: [], releases: [], stops: [], writes: 0, reads: 0, signOut: 0 };
   await page.route("**/*", async (route) => {
@@ -66,6 +67,7 @@ async function open(t, scenario) {
       if (scenario.status === "offline") return route.abort();
       return send({ message: scenario.message }, scenario.status);
     }
+    if (key === "me" && !signedIn) return send({}, 401);
     if (key === "me")
       return send({
         user: {
@@ -140,9 +142,13 @@ async function open(t, scenario) {
       counts.signOut++;
       if (scenario === "disconnect" && counts.signOut === 1) return route.abort();
       if (scenario === "retry" && counts.signOut === 1) return send({}, 403);
+      signedIn = false;
       return send({ success: true });
     }
-    if (key === "email") return send({ user: { id: "self" } });
+    if (key === "email") {
+      signedIn = true;
+      return send({ user: { id: "self" } });
+    }
     if (key === "kill-switches") {
       counts.stops.push(route.request().postDataJSON());
       return send({ id: "stop" }, 201);
@@ -797,6 +803,7 @@ test("a failed receipt page keeps its count and retry", async (t) => {
 test("Google redirect disables email submission", async (t) => {
   const { page, button } = await open(t, { endpoint: "social", status: "slow", hits: 0 });
   await page.goto(base + "/sign-in");
+  await button("Sign in").waitFor();
   if (!(await button("Continue with Google").count())) return t.skip("Google sign-in disabled");
   await button("Continue with Google").click();
   await button("Redirecting to Google...").waitFor();

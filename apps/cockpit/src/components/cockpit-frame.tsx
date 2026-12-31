@@ -38,6 +38,9 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const params = useSearchParams();
   const choice = selection.choiceQuery(params);
   const signInHref = "/sign-in" + choice;
+  const returnTo =
+    pathname === "/sign-in" && !params.get("error")?.trim() ? "/requests" + choice : null;
+  const [loginIssue, setLoginIssue] = useState<string>();
   const [account, setAccount] = useState<MeResponse | null>();
   const user = account?.user;
   const orgs = account?.orgs ?? [];
@@ -72,28 +75,35 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   }, [mode]);
 
   useEffect(() => {
+    setLoginIssue(undefined);
     if (pathname === "/sign-in") {
       setAccount(undefined);
       setSessionError("");
-      return;
+      if (!returnTo) return;
     }
     let active = true;
     const timer = setTimeout(() => {
-      if (active && !userLabel)
-        setSessionError("Checking your account is taking longer than expected.");
+      if (!active || (userLabel && !returnTo)) return;
+      const message = "Checking your account is taking longer than expected.";
+      if (returnTo) {
+        active = false;
+        setLoginIssue(message);
+      } else setSessionError(message);
     }, 5000);
     void cockpitApi
       .me()
       .then((res) => {
         if (!active) return;
+        if (returnTo) return router.replace(returnTo);
         setSessionError("");
         setAccount(res);
       })
       .catch((e) => {
         if (!active) return;
-        setSessionError(
-          e instanceof ApiError && e.status === 401 ? "" : failure(e, "load your account"),
-        );
+        const message =
+          e instanceof ApiError && e.status === 401 ? "" : failure(e, "load your account");
+        if (returnTo) return setLoginIssue(message);
+        setSessionError(message);
         setAccount(null);
       })
       .finally(() => clearTimeout(timer));
@@ -101,12 +111,12 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
       clearTimeout(timer);
       active = false;
     };
-  }, [pathname, attempt]);
+  }, [pathname, attempt, returnTo, router]);
 
   useEffect(() => {
     if (!selectedOrgId) return;
     setStoredOrg(selectedOrgId);
-    selection.writeStoredOrgId(selectedOrgId);
+    selection.notifyOrgChanged(selectedOrgId);
   }, [selectedOrgId]);
 
   useEffect(() => {
@@ -117,14 +127,11 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
 
   function onSelectOrg(nextOrgId: string) {
     workspace.requestLeave(() => {
-      selection.notifyOrgChanged(nextOrgId);
       if (choice) return router.replace(selection.withOrgParam("/requests", nextOrgId));
       const next = new URLSearchParams(window.location.search);
       next.set("org", nextOrgId);
       for (const k of ["action", "receipt", "agent", "rule", "new", "pause"]) next.delete(k);
-      const target = `${pathname}?${next}`;
-      window.history.replaceState(null, "", target);
-      router.replace(target);
+      router.replace(`${pathname}?${next}`);
     });
   }
 
@@ -155,7 +162,8 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   if (pathname === "/sign-in")
     return (
       <LonePage>
-        {children}
+        {returnTo && loginIssue && <p role="alert">{loginIssue}</p>}
+        {returnTo && loginIssue === undefined ? <p role="status">Loading account</p> : children}
         <Button variant="ghost" size="sm" onClick={() => changeTheme(nextMode)}>
           Use {nextMode} mode
         </Button>

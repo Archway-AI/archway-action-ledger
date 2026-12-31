@@ -31,7 +31,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
     setError(null);
     try {
       await cockpitApi.signIn(email, password);
-      router.push(destination);
+      router.replace(destination);
     } catch (err) {
       setInvalid(err instanceof ApiError && err.status === 401);
       setError(failure(err, "sign in"));
@@ -53,7 +53,7 @@ export function SignInForm({ googleEnabled, initialError = null }: SignInFormPro
         return;
       }
       if (!res.redirect) {
-        router.push(destination);
+        router.replace(destination);
         return;
       }
       setError("Google sign-in returned an unexpected redirect URL.");

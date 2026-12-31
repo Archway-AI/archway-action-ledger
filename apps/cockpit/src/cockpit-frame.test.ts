@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
-import { cockpitApi } from "./lib/api";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError, cockpitApi } from "./lib/api";
 import HomePage from "./app/page";
 import {
   choiceQuery,
@@ -15,6 +15,15 @@ const place = vi.hoisted(() => ({
   pathname: "/sign-in",
   query: "org=unavailable&receipt=1",
   push: vi.fn(),
+  replace: vi.fn(),
+  accountEffect: undefined as (() => void | (() => void)) | undefined,
+}));
+// Static rendering skips effects. Run just the frame's account read with a synthetic reply.
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+    if (deps?.includes("/sign-in")) place.accountEffect = effect;
+  },
 }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
@@ -22,7 +31,7 @@ vi.mock("next/navigation", () => ({
   },
   useSearchParams: () => new URLSearchParams(place.query),
   usePathname: () => place.pathname,
-  useRouter: () => ({ push: place.push }),
+  useRouter: () => ({ push: place.push, replace: place.replace }),
 }));
 
 const firstPaint = (pathname: string) => {
@@ -35,8 +44,93 @@ const firstPaint = (pathname: string) => {
 it("offers the dark mode on the sign-in page, without the menu", () => {
   const html = firstPaint("/sign-in");
   expect(html).toMatch(/<button[^>]*>Use dark mode<\/button>/);
-  expect(html).toContain("The page");
+  expect(html).toContain("Loading account");
+  expect(html).not.toContain("The page");
   expect(html).not.toContain("<nav");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  place.query = "org=unavailable&receipt=1";
+  place.replace.mockClear();
+  place.accountEffect = undefined;
+});
+
+const account = { user: { userId: "self", name: "Sam", email: "sam@example.org" }, orgs: [] };
+
+it.each([
+  ["", "/requests"],
+  ["org_id=fieldwork&org=other", "/requests?chooseOrg=1"],
+  ["chooseOrg=1", "/requests?chooseOrg=1"],
+])("returns a signed-in visitor once from /sign-in?%s", async (query, destination) => {
+  vi.useFakeTimers();
+  const me = vi.spyOn(cockpitApi, "me").mockResolvedValue(account);
+  place.query = query;
+  expect(firstPaint("/sign-in")).not.toContain("The page");
+  const leave = place.accountEffect!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(me).toHaveBeenCalledTimes(1);
+  expect(place.replace).toHaveBeenCalledExactlyOnceWith(destination);
+  leave?.();
+});
+
+it("keeps the OAuth error and form available without redirecting", () => {
+  const me = vi.spyOn(cockpitApi, "me").mockResolvedValue(account);
+  place.query = "error=access_denied&chooseOrg=1";
+  expect(firstPaint("/sign-in")).toContain("The page");
+  place.accountEffect!();
+  expect(me).not.toHaveBeenCalled();
+  expect(place.replace).not.toHaveBeenCalled();
+});
+
+it("never redirects a signed-out visitor", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(cockpitApi, "me").mockRejectedValue(new ApiError(401, "signed_out", "Signed out"));
+  firstPaint("/sign-in");
+  const leave = place.accountEffect!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(place.replace).not.toHaveBeenCalled();
+  leave?.();
+});
+
+it.each(["leave", "timeout"])("ignores a late signed-in answer after %s", async (reason) => {
+  vi.useFakeTimers();
+  let resolve!: (value: typeof account) => void;
+  const pending = new Promise<typeof account>((done) => {
+    resolve = done;
+  });
+  vi.spyOn(cockpitApi, "me").mockReturnValue(pending);
+  firstPaint("/sign-in");
+  const leave = place.accountEffect!();
+  if (reason === "leave") leave?.();
+  else await vi.advanceTimersByTimeAsync(5000);
+  resolve(account);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(place.replace).not.toHaveBeenCalled();
+  leave?.();
+});
+
+it("changes membership with one navigation and drops the previous record", () => {
+  place.pathname = "/ledger";
+  place.query = "org=first&receipt=5&filter=open";
+  let choose!: (id: string) => void;
+  function FrameProbe() {
+    const frame = CockpitFrame({ children: null });
+    choose = frame.props.onSelectOrg;
+    return frame;
+  }
+  renderToStaticMarkup(createElement(FrameProbe));
+  const replaceState = vi.fn();
+  vi.stubGlobal("window", {
+    location: { search: "?" + place.query },
+    history: { replaceState },
+    dispatchEvent: () => true,
+  });
+  choose("second");
+  expect(place.replace).toHaveBeenCalledExactlyOnceWith("/ledger?org=second&filter=open");
+  expect(replaceState).not.toHaveBeenCalled();
 });
 
 it("names the open page once while hiding navigation until account load", () => {

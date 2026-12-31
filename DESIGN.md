@@ -18,7 +18,7 @@ The Approvals count covers the distinct requests loaded for approval and unknown
 
 ## When Console provides a frame
 
-Only show stores named by the request. Report a request to Console only when no other app owns it. Keep standalone sign-in available.
+Only show stores named by the request. Report a request to Console only when no other app owns it. Keep standalone sign-in available. Check an existing session before showing the form, preserve sign-in errors and return signed-in visitors to Approvals or the required organization choice.
 
 ## Run locally
 
