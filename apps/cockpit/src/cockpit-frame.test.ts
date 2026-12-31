@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, cockpitApi } from "./lib/api";
 import HomePage from "./app/page";
 import {
-  choiceQuery,
+  entryPaths,
   membershipLabels,
   resolveSelectedOrgId,
   withOrgParam,
@@ -62,6 +62,8 @@ const account = { user: { userId: "self", name: "Sam", email: "sam@example.org" 
 
 it.each([
   ["", "/requests"],
+  ["chooseOrg=activity&org=old&action=5", "/activity?chooseOrg=activity"],
+  ["chooseOrg=unknown", "/requests?chooseOrg=1"],
   ["org_id=fieldwork&org=other", "/requests?chooseOrg=1"],
   ["chooseOrg=1", "/requests?chooseOrg=1"],
 ])("returns a signed-in visitor once from /sign-in?%s", async (query, destination) => {
@@ -112,9 +114,14 @@ it.each(["leave", "timeout"])("ignores a late signed-in answer after %s", async 
   leave?.();
 });
 
-it("changes membership with one navigation and drops the previous record", () => {
-  place.pathname = "/ledger";
-  place.query = "org=first&receipt=5&filter=open";
+it.each([
+  ["/ledger", "org=first&receipt=5&filter=open", "/ledger?org=second&filter=open"],
+  ["/activity", "chooseOrg=1&org=first&action=abc", "/activity?org=second"],
+  ["/activity", "org_id=first&receipt=5", "/activity?org=second"],
+  ["/requests", "org_id=first&action=abc", "/requests?org=second"],
+])("changes membership once on %s?%s and drops the previous record", (path, query, expected) => {
+  place.pathname = path;
+  place.query = query;
   let choose!: (id: string) => void;
   function FrameProbe() {
     const frame = CockpitFrame({ children: null });
@@ -129,7 +136,7 @@ it("changes membership with one navigation and drops the previous record", () =>
     dispatchEvent: () => true,
   });
   choose("second");
-  expect(place.replace).toHaveBeenCalledExactlyOnceWith("/ledger?org=second&filter=open");
+  expect(place.replace).toHaveBeenCalledExactlyOnceWith(expected);
   expect(replaceState).not.toHaveBeenCalled();
 });
 
@@ -163,11 +170,12 @@ it("carries the need to choose through landing and sign-in without forwarding Co
     ).rejects.toThrow(/^\/requests\?chooseOrg=1$/);
   }
   for (const query of ["org_id=fieldwork", "chooseOrg=1", "org_id=x&org=local"]) {
-    const choice = choiceQuery(new URLSearchParams(query));
-    expect("/sign-in" + choice).toBe("/sign-in?chooseOrg=1");
-    expect("/requests" + choiceQuery(new URLSearchParams(choice))).toBe("/requests?chooseOrg=1");
+    const { signInHref, choice } = entryPaths(new URLSearchParams(query));
+    expect(signInHref).toBe("/sign-in?chooseOrg=1");
+    const next = entryPaths(new URLSearchParams(choice));
+    expect(next.page + next.choice).toBe("/requests?chooseOrg=1");
   }
-  expect(choiceQuery(new URLSearchParams("org=fieldwork"))).toBe("");
+  expect(entryPaths(new URLSearchParams("org=fieldwork"), "/activity").choice).toBe("");
   await expect(HomePage({ searchParams: Promise.resolve({ org: "local" }) })).rejects.toThrow(
     /^\/requests\?org=local$/,
   );
@@ -197,7 +205,7 @@ it("does not use Console identifiers, a stored choice or the first membership be
   for (const query of ["org_id=fieldwork", "org_id=fieldwork&org=local", "chooseOrg=1"]) {
     const params = new URLSearchParams(query);
     const options = {
-      choose: !!choiceQuery(params),
+      choose: !!entryPaths(params).choice,
       queryOrg: params.get("org"),
       storedOrg: "local",
     };
@@ -212,10 +220,12 @@ it("does not use Console identifiers, a stored choice or the first membership be
 });
 
 it.each([
-  ["chooseOrg=1", "/sign-in?chooseOrg=1"],
-  ["org_id=fieldwork&org=local", "/sign-in?chooseOrg=1"],
-  ["org=local", "/sign-in"],
-])("preserves the organization choice on sign-out from %s", async (query, expected) => {
+  ["/requests", "chooseOrg=1", "/sign-in?chooseOrg=1"],
+  ["/requests", "org_id=fieldwork&org=local", "/sign-in?chooseOrg=1"],
+  ["/requests", "org=local", "/sign-in"],
+  ["/activity", "org=local&receipt=5", "/sign-in?chooseOrg=activity"],
+  ["/activity", "org_id=first", "/sign-in?chooseOrg=activity"],
+])("preserves the organization choice on sign-out from %s?%s", async (path, query, expected) => {
   const original = place.query;
   const signOut = vi.spyOn(cockpitApi, "signOut").mockResolvedValue({ success: true });
   let leave!: () => Promise<void>;
@@ -225,7 +235,7 @@ it.each([
     return frame;
   }
   try {
-    place.pathname = "/requests";
+    place.pathname = path;
     place.query = query;
     renderToStaticMarkup(createElement(FrameProbe));
     await leave();

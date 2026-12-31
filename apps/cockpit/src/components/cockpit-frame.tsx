@@ -36,10 +36,8 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const router = useRouter();
   const lock = useWriteLock();
   const params = useSearchParams();
-  const choice = selection.choiceQuery(params);
-  const signInHref = "/sign-in" + choice;
-  const returnTo =
-    pathname === "/sign-in" && !params.get("error")?.trim() ? "/requests" + choice : null;
+  const { page, choice, signInHref } = selection.entryPaths(params, pathname);
+  const returnTo = pathname === "/sign-in" && !params.get("error")?.trim() ? page + choice : null;
   const [loginIssue, setLoginIssue] = useState<string>();
   const [account, setAccount] = useState<MeResponse | null>();
   const user = account?.user;
@@ -127,7 +125,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
 
   function onSelectOrg(nextOrgId: string) {
     workspace.requestLeave(() => {
-      if (choice) return router.replace(selection.withOrgParam("/requests", nextOrgId));
+      if (choice) return router.replace(selection.withOrgParam(page, nextOrgId));
       const next = new URLSearchParams(window.location.search);
       next.set("org", nextOrgId);
       for (const k of ["action", "receipt", "agent", "rule", "new", "pause"]) next.delete(k);
@@ -186,7 +184,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
         <EmptyState
           icon={<Lock />}
           title="Sign in to Action Ledger"
-          description="Sign in to see your organization’s requests."
+          description="Sign in to continue."
           primaryLabel="Sign in"
           primaryHref={signInHref}
         />
@@ -209,7 +207,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           icon={<Lock />}
           className="gap-2"
           title="Choose an organization"
-          description="Select the organization whose approvals you want to see."
+          description="Select an organization to continue."
         >
           {orgs.map((o) => (
             <Button

@@ -6,6 +6,8 @@ Action Ledger follows the shared [Archway app design guide](https://github.com/A
 
 The cockpit uses the standalone frame. Its email and optional social sign-in establish a human session. The API supports Console bearer authentication, but the cockpit has no Console sign-in or frame provider. Organization membership comes from the session. Use the account menu to switch memberships. When names match, the header, account menu, key notices and pause confirmations show the organization’s short name first. Long account choices wrap. The app has no global store selector.
 
+An Activity link that requires organization selection stays on Activity. Signing in again from Activity asks for a verified membership without carrying over identifiers from the previous account. Other entry links still default to Approvals.
+
 The Approvals count covers the distinct requests loaded for approval and unknown results. Alerts have a separate count. Search and Filter narrow only the loaded pending rows. The app reports no attention items to Console. Approval grants the calling agent permission to run the specific action once. An unknown result stays unresolved until a person checks it.
 
 ## Where it is in the code

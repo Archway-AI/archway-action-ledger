@@ -56,9 +56,14 @@ export function withOrgParam(href: string, orgId: string | null): string {
   return `${path}?${params}${hash}`;
 }
 
-// The cockpit has no mapping from Console IDs to memberships. Carry only the need to choose.
-export function choiceQuery(params: Pick<URLSearchParams, "has">): string {
-  return params.has("org_id") || params.has("chooseOrg") ? "?chooseOrg=1" : "";
+// Never relay Console IDs or arbitrary return paths to another account.
+export function entryPaths(params: URLSearchParams, path = "/sign-in") {
+  const activity =
+    path === "/activity" || (path === "/sign-in" && params.get("chooseOrg") === "activity");
+  const page = activity ? "/activity" : "/requests";
+  const marker = activity ? "?chooseOrg=activity" : "?chooseOrg=1";
+  const choice = params.has("org_id") || params.has("chooseOrg") ? marker : "";
+  return { page, choice, signInHref: "/sign-in" + (activity ? marker : choice) };
 }
 
 export function readStoredOrgId(): string | null {
