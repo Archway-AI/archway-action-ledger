@@ -376,6 +376,24 @@ it("lists observed agents without keys and offers a scoped pause", () => {
   expect(stops).toContain(">Pause<");
 });
 
+it("opens recent work for exactly one agent in the selected organization", () => {
+  const warehouse = { ...action, agentId: "stock&org=other+2" };
+  const agents = show(Agents, "", { ...empty, actions: [warehouse] });
+  expect(agents).toContain('href="/activity?agent=stock%26org%3Dother%2B2&amp;org=org"');
+  expect(agents).toContain("Recent work");
+  const other = { ...action, id: "second", summary: "Another agent's order" };
+  const feed = { actions: [warehouse, other], feedback: [] };
+  const work = show(Activity, "agent=stock%26org%3Dother%2B2&org=org", empty, feed);
+  expect(work).toContain("Refund a returned cup");
+  expect(work).not.toContain("Another agent");
+  expect(work).toContain("Remove Agent filter");
+  expect(work).toContain("latest 100 actions");
+  expect(show(Activity, "org=org", empty, feed)).toContain("Another agent");
+  expect(show(Activity, "org=org&agent=unknown", empty, feed)).toContain(
+    "No matches in loaded actions",
+  );
+});
+
 import General from "./app/settings/page";
 import Exports from "./app/settings/export/page";
 it("shows approval roles and both export shortcuts", () => {

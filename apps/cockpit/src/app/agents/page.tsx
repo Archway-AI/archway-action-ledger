@@ -1,5 +1,7 @@
 "use client";
 import * as UI from "@archwayai/ui/ui";
+import Link from "next/link";
+import { withOrgParam } from "../../lib/org-selection";
 import { TableName } from "../../components/table-name";
 import { Panel, usePhoneLayout } from "../../components/panel";
 import { useState, type ReactNode } from "react";
@@ -67,6 +69,16 @@ export default function AgentsPage() {
         label="Known agents"
         rows={agents}
         rowId={(a) => a}
+        rowActions={(agentId) => (
+          <Link
+            className="inline-flex min-h-8 items-center underline"
+            aria-label={"Recent work by " + display(agentId)}
+            href={withOrgParam("/activity?agent=" + encodeURIComponent(agentId), org.id)}
+            prefetch={false}
+          >
+            Recent work
+          </Link>
+        )}
         columns={[
           {
             id: "agent",

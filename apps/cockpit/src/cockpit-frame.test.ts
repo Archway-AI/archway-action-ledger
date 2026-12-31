@@ -146,6 +146,7 @@ it.each([
   ["/ledger", "org=first&receipt=5&filter=open", "/ledger?org=second&filter=open"],
   ["/activity", "chooseOrg=1&org=first&action=abc", "/activity?org=second"],
   ["/activity", "org_id=first&receipt=5", "/activity?org=second"],
+  ["/activity", "org=first&agent=desk", "/activity?org=second"],
   ["/requests", "org_id=first&action=abc", "/requests?org=second"],
 ])("changes membership once on %s?%s and drops the previous record", (path, query, expected) => {
   place.pathname = path;

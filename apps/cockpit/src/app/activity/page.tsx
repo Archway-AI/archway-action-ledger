@@ -39,6 +39,14 @@ const filters = {
   warrant_governed: "Asked first",
   violations: "Alerts",
 };
+const options = (Object.keys(filters) as ActivityFilter[]).map((value) => ({
+  value,
+  label: filters[value],
+}));
+const primary = options.filter(({ value }) =>
+  ["all", "agents", "people", "violations"].includes(value),
+);
+const more = options.filter((option) => !primary.includes(option));
 const signals: CockpitFeedbackSignal[] = ["reinforce", "direct", "correct"];
 function state(a: CockpitAction) {
   return a.status === "recorded" && a.outcome?.status ? a.outcome.status : fmt.actionStatus(a);
@@ -78,7 +86,7 @@ export default function ActivityPage() {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [q, setQ] = useState("");
-  const [agent, setAgent] = useState("");
+  const [agent, setAgent] = workspace.useParam("agent");
   const [id, select, remember] = workspace.useRecordParam("action");
   const toast = UI.useToast();
   const queryFilter = filter === "agents" || filter === "people" ? "all" : filter;
@@ -139,20 +147,14 @@ export default function ActivityPage() {
   );
   const outside =
     actor && [...involved].some((actionId) => actionId && !actions.some((a) => a.id === actionId));
-  const rows = actions.filter(
-    (a) =>
+  const rows = actions.filter((a) => {
+    const { agentId, agentName, target } = a;
+    return (
       (!actor || involved.has(a.id)) &&
-      (!agent || a.agentId === agent) &&
-      workspace.matches(
-        q,
-        workspace.label(a),
-        a.target,
-        a.action,
-        a.agentName,
-        a.agentId,
-        state(a),
-      ),
-  );
+      (!agent || agentId === agent) &&
+      workspace.matches(q, workspace.label(a), target, a.action, agentName, agentId, state(a))
+    );
+  });
   const feedback = (a: CockpitAction) =>
     fmt
       .summarizeFeedback(feed.data?.feedback.filter((f) => f.actionId === a.id) ?? [])
@@ -164,11 +166,10 @@ export default function ActivityPage() {
     setMoreOpen(false);
     if (v === filter && feed.error) void feed.refresh();
     else setFilter(v);
-    setAgent("");
+    if (agent) setAgent("");
     setExpanded(false);
   }
-  const chips = { value: selectedFilter, onValueChange: changeFilter };
-  const option = (value: ActivityFilter) => ({ value, label: filters[value] });
+  const chips = { label: "Activity", value: selectedFilter, onValueChange: changeFilter };
   function review(a: CockpitAction) {
     if (a.id !== id) workspace.requestLeave(() => select(a.id));
   }
@@ -195,39 +196,23 @@ export default function ActivityPage() {
         }}
       >
         <div className="max-w-80 sm:hidden">
-          <UI.FilterChips<ActivityFilter>
-            label="Activity"
-            {...chips}
-            options={(Object.keys(filters) as ActivityFilter[]).map(option)}
-            className="flex-wrap gap-y-2"
-          />
+          <UI.FilterChips {...chips} options={options} className="flex-wrap gap-y-2" />
         </div>
         <div className="hidden sm:flex gap-2 items-center">
-          <UI.FilterChips<ActivityFilter>
-            label="Activity"
-            {...chips}
-            options={[option("all"), option("agents"), option("people"), option("violations")]}
-          />
+          <UI.FilterChips {...chips} options={primary} />
           <UI.Popover open={moreOpen} onOpenChange={setMoreOpen}>
             <UI.PopoverTrigger asChild>
               <UI.Button size="sm" variant="ghost" className="font-normal text-ds-muted">
-                {["all", "agents", "people", "violations"].includes(selectedFilter)
-                  ? "More"
-                  : filters[selectedFilter]}
+                {more.find((option) => option.value === selectedFilter)?.label ?? "More"}
               </UI.Button>
             </UI.PopoverTrigger>
             <UI.PopoverContent aria-label="How" className="p-2">
-              <UI.FilterChips<ActivityFilter>
-                label="How"
-                {...chips}
-                options={(["agent_reported", "policy_auto", "warrant_governed"] as const).map(
-                  option,
-                )}
-              />
+              <UI.FilterChips {...chips} label="How" options={more} />
             </UI.PopoverContent>
           </UI.Popover>
         </div>
       </ListFilter>
+      {agent && !actor && feed.data && <small>Matches in this view’s latest 100 actions.</small>}
       {!feed.error && feed.data && feed.data.filter && feed.data.filter !== queryFilter && (
         <p role="status">Showing the last loaded view · {filters[feed.data.filter]}</p>
       )}
@@ -299,7 +284,7 @@ export default function ActivityPage() {
           secondaryLabel={filtered ? "Clear search" : undefined}
           onSecondary={() => {
             setQ("");
-            setAgent("");
+            if (agent) setAgent("");
             setFilter("all");
           }}
         />

@@ -37,6 +37,8 @@ Change this file in the same pull request when the design changes.
 
 ## Reviewing a list
 
+Each agent’s Recent work link opens Activity in the selected organization. It filters the latest 100 actions by agent ID, even when two agents have the same name. Remove the filter to see other agents. Changing organizations clears it.
+
 Keep the action identifier and description visible alongside the risk and spending limit on phone and desktop rule lists.
 
 Filter opens a menu beside Search. Remove the selected filter to see all loaded rows again. Long names show their full text on hover or focus. Review next is the primary queue action. Decline uses the primary button once the reason form is open and keeps a separate confirmation. Escape in search leaves the panel open. Elsewhere in the list it checks the panel for unsaved changes.
