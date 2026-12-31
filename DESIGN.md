@@ -4,7 +4,7 @@ Action Ledger follows the shared [Archway app design guide](https://github.com/A
 
 ## Today, 27 December 2026
 
-The cockpit uses the standalone frame. Its email and optional social sign-in establish a human session. The API supports Console bearer authentication, but the cockpit has no Console sign-in or frame provider. Organization membership comes from the session. Use the account menu to switch memberships. When names match, the header, account menu, key notices and pause confirmations show the organization’s short name first. Long account choices wrap. The app has no global store selector.
+The cockpit uses the standalone frame. Its email and optional social sign-in establish a human session. The API supports Console bearer authentication, but the cockpit has no Console sign-in or frame provider. Organization membership comes from the session. Use the account menu or search for “switch organization”, “change organization”, “switch org” or “change org” to see other memberships. Both paths ask before leaving unsaved edits. When names match, the header, account menu, key notices and pause confirmations show the organization’s short name first. Long account choices wrap. The app has no global store selector.
 
 An Activity link that requires organization selection stays on Activity. Signing in again from Activity asks for a verified membership without carrying over identifiers from the previous account. Other entry links still default to Approvals.
 

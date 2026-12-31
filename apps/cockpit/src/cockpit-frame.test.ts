@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, cockpitApi } from "./lib/api";
 import HomePage from "./app/page";
+import * as search from "./components/search";
 import {
   entryPaths,
   membershipLabels,
@@ -167,6 +168,98 @@ it.each([
   choose("second");
   expect(place.replace).toHaveBeenCalledExactlyOnceWith(expected);
   expect(replaceState).not.toHaveBeenCalled();
+});
+
+const memberships = [
+  { id: "first", slug: "north", name: "Fieldwork", role: "member" },
+  { id: "second", slug: "south", name: "Fieldwork", role: "member" },
+  { id: "third", slug: "west", name: "West Coast", role: "owner" },
+];
+
+function searchFrame(orgs = memberships, org = orgs[0]) {
+  place.pathname = "/activity";
+  place.query = "org=first&agent=old&filter=open";
+  const records = vi.spyOn(search, "records").mockResolvedValue([]);
+  type Item = { label: string; onSelect: () => void };
+  let items!: Item[];
+  let find!: (query: string) => Promise<(Item & { group: string })[]>;
+  function FrameProbe() {
+    const frame = CockpitFrame({ children: null });
+    const view = frame.type({
+      ...frame.props,
+      orgs,
+      org,
+      labels: membershipLabels(orgs),
+      user: account.user,
+      userLabel: account.user.name,
+    });
+    items = view.props.account.items;
+    find = view.props.search?.onSearchApp;
+    return null;
+  }
+  renderToStaticMarkup(createElement(FrameProbe));
+  return { items, find, records };
+}
+
+it("organization search offers only other memberships using the account menu actions", async () => {
+  const { items, find, records } = searchFrame();
+  for (const query of [
+    "switch organization",
+    "change organization",
+    " SWITCH  Org ",
+    "change org",
+  ]) {
+    const matches = await find(query);
+    expect(matches.map((row) => row.label)).toEqual([
+      "Switch to south · Fieldwork",
+      "Switch to West Coast · west",
+    ]);
+    expect(matches.every((row) => row.group === "Organizations")).toBe(true);
+    expect(matches.map((row) => row.onSelect)).toEqual(
+      items.slice(0, 2).map((row) => row.onSelect),
+    );
+  }
+  expect(records).not.toHaveBeenCalled();
+  expect(place.replace).not.toHaveBeenCalled();
+});
+
+it("organization search waits for the leave guard before clearing the previous record", async () => {
+  const { find } = searchFrame();
+  const [choice] = await find("switch org");
+  const dispatchEvent = vi.fn((event: CustomEvent<() => void>) => {
+    event.preventDefault();
+    return !event.defaultPrevented;
+  });
+  vi.stubGlobal("window", { location: { search: "?" + place.query }, dispatchEvent });
+  choice!.onSelect();
+  expect(dispatchEvent).toHaveBeenCalledOnce();
+  const event = dispatchEvent.mock.calls[0]![0];
+  expect(event.type).toBe("cockpit:leave");
+  expect(place.replace).not.toHaveBeenCalled();
+  event.detail();
+  expect(place.replace).toHaveBeenCalledExactlyOnceWith("/activity?org=second&filter=open");
+});
+
+it("organization search preserves empty and ordinary queries and the selected scope", async () => {
+  const { find, records } = searchFrame();
+  expect((await find("")).map((row) => row.label)).toEqual(["Review approvals", "Check receipts"]);
+  expect(records).not.toHaveBeenCalled();
+  for (const query of [
+    "organization",
+    "change organization settings",
+    "switch org south",
+    "south",
+  ]) {
+    expect(await find(query)).toEqual([]);
+    expect(records.mock.lastCall?.slice(0, 2)).toEqual(["first", query]);
+  }
+});
+
+it("organization search leaves single membership record searches and missing scope unchanged", async () => {
+  const { find, records } = searchFrame(memberships.slice(0, 1));
+  expect(await find("switch organization")).toEqual([]);
+  expect(records).toHaveBeenCalledOnce();
+  expect(searchFrame([]).find).toBeUndefined();
 });
 
 it("names the open page once while hiding navigation until account load", () => {

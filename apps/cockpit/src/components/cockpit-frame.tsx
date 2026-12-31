@@ -235,19 +235,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     </OrganizationFrame>
   );
 }
-function OrganizationFrame({
-  org,
-  orgs,
-  labels,
-  pathname,
-  user,
-  userLabel,
-  signedOut,
-  theme,
-  onSelectOrg,
-  onSignOut,
-  children,
-}: {
+function OrganizationFrame(props: {
   org: OrgSummary | undefined;
   orgs: OrgSummary[];
   labels: ReturnType<typeof selection.membershipLabels>;
@@ -260,6 +248,8 @@ function OrganizationFrame({
   onSignOut: () => void;
   children: ReactNode;
 }) {
+  const { org, orgs, labels, onSelectOrg } = props;
+  const { pathname, user, userLabel, signedOut, theme, onSignOut, children } = props;
   const router = useRouter();
   const orgId = org?.id ?? null;
   const controls = workspace.useResource(
@@ -307,6 +297,16 @@ function OrganizationFrame({
     href: selection.withOrgParam(item.href, orgId),
   });
 
+  const otherOrgs = orgs
+    .filter((o) => o.id !== org?.id)
+    .map((o) => ({
+      id: o.id,
+      group: "Organizations",
+      label: "Switch to " + labels(o).option,
+      onSelect: () => onSelectOrg(o.id),
+    }));
+  const canSwitch = userLabel && !signedOut && otherOrgs.length > 0;
+
   return (
     <AppFrame
       appSlug="action-ledger"
@@ -319,6 +319,8 @@ function OrganizationFrame({
             search: {
               label: "Search Action Ledger",
               onSearchApp: async (q: string) => {
+                if (canSwitch && /^(switch|change)\s+org(anization)?$/i.test(q.trim()))
+                  return otherOrgs;
                 const open = (href: string) =>
                   workspace.requestLeave(() => router.push(selection.withOrgParam(href, org.id)));
                 const result = (group: string, p: { href: string; label: string }) => ({
@@ -375,12 +377,7 @@ function OrganizationFrame({
               theme,
               ...(user?.email ? { email: user.email } : {}),
               items: [
-                ...orgs
-                  .filter((o) => o.id !== org?.id)
-                  .map((o) => ({
-                    label: "Switch to " + labels(o).option,
-                    onSelect: () => onSelectOrg(o.id),
-                  })),
+                ...otherOrgs,
                 {
                   label: "Sign out",
                   onSelect: () => workspace.requestLeave(() => void onSignOut()),
