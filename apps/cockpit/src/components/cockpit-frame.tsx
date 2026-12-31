@@ -44,7 +44,6 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const orgs = account?.orgs ?? [];
   const labels = selection.membershipLabels(orgs);
   const userLabel = user?.name || user?.email || null;
-  const signedOut = account === null;
   const [storedOrg, setStoredOrg] = useState<string | null>(selection.readStoredOrgId);
   const selectedOrgId = selection.resolveSelectedOrgId(orgs, {
     queryOrg: params.get("org"),
@@ -59,8 +58,10 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const mode = theme === "auto" ? (systemDark ? "dark" : "light") : theme;
 
   useEffect(() => {
-    const stored = window.sessionStorage.getItem("al_ds_mode_manual");
-    if (stored === "dark" || stored === "light") setTheme(stored);
+    try {
+      const stored = window.sessionStorage.getItem("al_ds_mode_manual");
+      if (stored === "dark" || stored === "light") setTheme(stored);
+    } catch {}
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const sync = () => setSystemDark(mq.matches);
     sync();
@@ -135,7 +136,9 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
 
   function changeTheme(next: Theme) {
     setTheme(next);
-    window.sessionStorage.setItem("al_ds_mode_manual", next);
+    try {
+      window.sessionStorage.setItem("al_ds_mode_manual", next);
+    } catch {}
   }
 
   async function onSignOut() {
@@ -171,7 +174,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     <OrganizationFrame
       key={JSON.stringify([user?.userId, org?.id])}
       theme={{ value: theme, onChange: changeTheme }}
-      signedOut={signedOut || !!sessionError}
+      signedOut={account === null || !!sessionError}
       {...{ org, orgs, labels, pathname, user, userLabel, onSelectOrg, onSignOut }}
     >
       {signOutError && (
@@ -180,7 +183,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
           <span className="text-ds-muted">Try again from the account menu.</span>
         </workspace.Notice>
       )}
-      {signedOut && !sessionError ? (
+      {account === null && !sessionError ? (
         <EmptyState
           icon={<Lock />}
           title="Sign in to Action Ledger"

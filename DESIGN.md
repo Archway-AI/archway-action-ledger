@@ -10,6 +10,8 @@ An Activity link that requires organization selection stays on Activity. Signing
 
 The Approvals count covers the distinct requests loaded for approval and unknown results. Alerts have a separate count. Search and Filter narrow only the loaded pending rows. The app reports no attention items to Console. Approval grants the calling agent permission to run the specific action once. An unknown result stays unresolved until a person checks it.
 
+When the browser cannot read or save preferences, the cockpit starts with the system theme. A theme choice still applies while the frame stays open. Account checks and organization selection continue independently.
+
 ## Where it is in the code
 
 - `apps/cockpit/src/components/cockpit-frame.tsx` owns navigation, account, organization and pause notices.

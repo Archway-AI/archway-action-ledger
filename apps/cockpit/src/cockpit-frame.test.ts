@@ -16,12 +16,14 @@ const place = vi.hoisted(() => ({
   query: "org=unavailable&receipt=1",
   push: vi.fn(),
   replace: vi.fn(),
+  mount: [] as (() => void | (() => void))[],
   accountEffect: undefined as (() => void | (() => void)) | undefined,
 }));
 // Static rendering skips effects. Run just the frame's account read with a synthetic reply.
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
+    if (deps?.length === 0) place.mount.push(effect);
     if (deps?.includes("/sign-in")) place.accountEffect = effect;
   },
 }));
@@ -55,6 +57,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   place.query = "org=unavailable&receipt=1";
   place.replace.mockClear();
+  place.mount.length = 0;
   place.accountEffect = undefined;
 });
 
@@ -76,6 +79,31 @@ it.each([
   expect(me).toHaveBeenCalledTimes(1);
   expect(place.replace).toHaveBeenCalledExactlyOnceWith(destination);
   leave?.();
+});
+
+it("continues to Activity when the saved theme is unavailable", async () => {
+  vi.useFakeTimers();
+  const me = vi.spyOn(cockpitApi, "me").mockResolvedValue(account);
+  const media = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal("window", {
+    get sessionStorage() {
+      throw new Error("Preferences unavailable");
+    },
+    matchMedia: () => media,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  place.query = "chooseOrg=activity";
+  expect(firstPaint("/sign-in")).toContain("Loading account");
+  const cleanup = place.mount.map((start) => start());
+  const leave = place.accountEffect!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(me).toHaveBeenCalledTimes(1);
+  expect(place.replace).toHaveBeenCalledExactlyOnceWith("/activity?chooseOrg=activity");
+  expect(media.addEventListener).toHaveBeenCalledOnce();
+  leave?.();
+  cleanup.forEach((stop) => stop?.());
+  expect(media.removeEventListener).toHaveBeenCalledOnce();
 });
 
 it("keeps the OAuth error and form available without redirecting", () => {
