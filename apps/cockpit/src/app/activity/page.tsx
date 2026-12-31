@@ -166,7 +166,6 @@ export default function ActivityPage() {
     setMoreOpen(false);
     if (v === filter && feed.error) void feed.refresh();
     else setFilter(v);
-    if (agent) setAgent("");
     setExpanded(false);
   }
   const chips = { label: "Activity", value: selectedFilter, onValueChange: changeFilter };
@@ -281,7 +280,7 @@ export default function ActivityPage() {
               ? "Try another search or clear the filters."
               : "Actions will appear here when agents report work."
           }
-          secondaryLabel={filtered ? "Clear search" : undefined}
+          secondaryLabel={filtered ? "Clear search and filters" : undefined}
           onSecondary={() => {
             setQ("");
             if (agent) setAgent("");

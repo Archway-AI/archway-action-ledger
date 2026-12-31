@@ -37,7 +37,7 @@ Change this file in the same pull request when the design changes.
 
 ## Reviewing a list
 
-Each agent’s Recent work link opens Activity in the selected organization. It filters the latest 100 actions by agent ID, even when two agents have the same name. Remove the filter to see other agents. Changing organizations clears it.
+Each agent’s Recent work link opens Activity in the selected organization. It filters the latest 100 actions by agent ID, even when two agents have the same name. Changing the Activity type keeps the agent selected. Remove the agent filter or choose Clear search and filters to see other agents. Changing organizations clears the agent filter.
 
 Keep the action identifier and description visible alongside the risk and spending limit on phone and desktop rule lists.
 

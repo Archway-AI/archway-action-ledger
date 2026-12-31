@@ -1465,7 +1465,7 @@ test("People explains decisions outside the loaded actions", async (t) => {
   await page.goto(base + "/activity");
   await button("Open Recent refund 0").waitFor();
   await page.getByText("People", { exact: true }).filter({ visible: true }).first().click();
-  await page.getByText("Clear search", { exact: true }).first().waitFor();
+  await page.getByText("Clear search and filters", { exact: true }).first().waitFor();
   const text = await page.locator("main").innerText();
   assert.doesNotMatch(text, /No matching activity|100 actions that match/);
   assert.match(text, /human activity .*actions outside this list/i);
