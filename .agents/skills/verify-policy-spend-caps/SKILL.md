@@ -1,6 +1,6 @@
 ---
 name: verify-policy-spend-caps
-description: "Formally verify Action Ledger policy evaluation, per-action and daily auto-spend caps, idempotency locking, kill-switch overrides, and hook violation tagging with TLA+ and /statechart. Use whenever editing evaluatePolicy, spend cap queries, advisory locks in proposeAction or recordAction, or idempotency handling."
+description: "Formally verify Action Ledger policy evaluation, per-action and daily auto-spend caps, idempotency locking, kill-switch overrides, and hook violation tagging with TLA+ and TLC. Use whenever editing evaluatePolicy, spend cap queries, advisory locks in proposeAction or recordAction, or idempotency handling."
 ---
 
 # Verify policy evaluation and spend caps
@@ -39,14 +39,14 @@ All 7 checks (`TypeOK`, `DailySpendWithinCap`, `CriticalNeverAuto`, `KillSwitchA
 
 ## How to run
 
-Run the pstack `/statechart` skill against `.agents/skills/verify-policy-spend-caps/model/PolicySpendCaps.tla` with its sibling `.cfg` config and `.view.mjs` view, writing output to a new folder outside this repository so generated charts stay out of the checkout.
+Run the TLA+ TLC model checker against `.agents/skills/verify-policy-spend-caps/model/PolicySpendCaps.tla` with its sibling `.cfg` config (keeping `.view.mjs` for optional state-graph visualization), writing generated states or charts to a folder outside this repository so build artifacts stay out of the checkout.
 
 ## Interpreting results and updating
 
-- If any invariant breaks, inspect the shortest path reported by `/statechart` and replay the exact sequence against `evaluatePolicy` or concurrent `proposeAction` calls on Postgres (`pnpm test:pg`).
+- If any invariant breaks, inspect the shortest path reported by TLC and replay the exact sequence against `evaluatePolicy` or concurrent `proposeAction` calls on Postgres (`pnpm test:pg`).
 - Verify that lock acquisition order stays `acquireIdempotencyLockTx` before `acquireOrgLedgerAndSpendLockTx` in both `proposeAction` and `recordAction` so no AB-BA lock deadlock is introduced.
 - Verified mutation check: removing `spendLockOwner` serialization from `ReqBAcquireLocks` and `ReqBEvaluateAndCommit` immediately breaks `DailySpendWithinCap` in TLC (`dailyAutoSpend = 4 > 3`).
-- Use `/maintain-formal-verification-skill` when bringing this model back in step after intentional policy or spend-cap changes.
+- Update the `.tla`, `.cfg`, and `.view.mjs` files, re-run TLC, and advance the sync commit whenever intentional policy or spend-cap changes land.
 
 ## Bounds and what is left out
 

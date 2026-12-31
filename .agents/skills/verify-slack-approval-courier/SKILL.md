@@ -1,6 +1,6 @@
 ---
 name: verify-slack-approval-courier
-description: "Formally verify the Slack Model D verdict-courier approval surface racing against Cockpit decisions, unauthorized clicks, stale replays, and expiry sweeps with TLA+ and /statechart. Use whenever editing packages/server/src/slack.ts, Slack card posting or freezing in service.ts, or resolveSlackApprover."
+description: "Formally verify the Slack Model D verdict-courier approval surface racing against Cockpit decisions, unauthorized clicks, stale replays, and expiry sweeps with TLA+ and TLC. Use whenever editing packages/server/src/slack.ts, Slack card posting or freezing in service.ts, or resolveSlackApprover."
 ---
 
 # Verify Slack approval courier
@@ -39,13 +39,13 @@ When `proposeAction` persists `slack_channel` and `slack_ts` via `UPDATE al_acti
 
 ## How to run
 
-Run the pstack `/statechart` skill against `.agents/skills/verify-slack-approval-courier/model/SlackApprovalCourier.tla` with its sibling `.cfg` config and `.view.mjs` view, writing output to a new folder outside this repository so generated charts stay out of the checkout.
+Run the TLA+ TLC model checker against `.agents/skills/verify-slack-approval-courier/model/SlackApprovalCourier.tla` with its sibling `.cfg` config (keeping `.view.mjs` for optional state-graph visualization), writing generated states or charts to a folder outside this repository so build artifacts stay out of the checkout.
 
 ## Interpreting results and updating
 
 - Replay any new failure path against `createActionLedgerService` and `handleSlackInteraction` on real Postgres (`pnpm test:pg`).
 - Verified mutation check: removing `status = "pending_approval"` from `SlackApprove` breaks `AtMostOneDecision` in TLC.
-- Use `/maintain-formal-verification-skill` when updating this model after intentional Slack courier changes.
+- Update the `.tla`, `.cfg`, and `.view.mjs` files, re-run TLC, and advance the sync commit whenever intentional Slack courier changes land.
 
 ## Bounds and what is left out
 

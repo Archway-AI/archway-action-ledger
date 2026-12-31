@@ -1,6 +1,6 @@
 ---
 name: verify-action-warrant-lifecycle
-description: "Formally verify the Action Ledger action approval, single-use warrant, kill switch, expiry sweep, execution, and reconciliation state machine with TLA+ and /statechart. Use whenever editing action lifecycle transitions, warrant verification or consumption, kill switch checks, sweepOrgTx, reconcileAction, or SDK govern()."
+description: "Formally verify the Action Ledger action approval, single-use warrant, kill switch, expiry sweep, execution, and reconciliation state machine with TLA+ and TLC. Use whenever editing action lifecycle transitions, warrant verification or consumption, kill switch checks, sweepOrgTx, reconcileAction, or SDK govern()."
 ---
 
 # Verify action and warrant lifecycle
@@ -42,15 +42,15 @@ All 7 checks (`TypeOK`, `SingleWarrantConsumption`, `NoExecutionWithoutAuthority
 
 ## How to run
 
-Run the pstack `/statechart` skill against `.agents/skills/verify-action-warrant-lifecycle/model/ActionWarrantLifecycle.tla` with its sibling `.cfg` config and `.view.mjs` view, writing output to a new folder outside this repository so generated charts stay out of the checkout.
+Run the TLA+ TLC model checker against `.agents/skills/verify-action-warrant-lifecycle/model/ActionWarrantLifecycle.tla` with its sibling `.cfg` config (keeping `.view.mjs` for optional state-graph visualization), writing generated states or charts to a folder outside this repository so build artifacts stay out of the checkout.
 
 ## Interpreting results and updating
 
-- If a previously holding invariant breaks after a code change, replay the shortest path from `/statechart` against `createActionLedgerService` and real Postgres (`pnpm test:pg`).
+- If a previously holding invariant breaks after a code change, replay the shortest path from TLC against `createActionLedgerService` and real Postgres (`pnpm test:pg`).
 - If the replay reproduces the break, it is a real bug in the code.
-- If the replay does not reproduce, inspect whether a model action split or merged what Postgres runs inside one `FOR UPDATE` transaction, fix the model to match the code, and re-run `/statechart`.
+- If the replay does not reproduce, inspect whether a model action split or merged what Postgres runs inside one `FOR UPDATE` transaction, fix the model to match the code, and re-run TLC.
 - Verified mutation check: removing `warrant = "open"` from `Worker2CompleteSucceeded` breaks `SingleWarrantConsumption` in TLC.
-- Use `/maintain-formal-verification-skill` when bringing this model back in step after intentional lifecycle changes.
+- Update the `.tla`, `.cfg`, and `.view.mjs` files, re-run TLC, and advance the sync commit whenever intentional lifecycle changes land.
 
 ## Bounds and what is left out
 

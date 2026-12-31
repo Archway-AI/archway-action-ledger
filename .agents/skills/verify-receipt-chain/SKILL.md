@@ -1,6 +1,6 @@
 ---
 name: verify-receipt-chain
-description: "Formally verify the append-only, per-org SHA-256 hash-chained receipt ledger under concurrent writers, batch appends, rollbacks, and tamper attempts with TLA+ and /statechart. Use whenever editing packages/core/src/receipt.ts, appendReceiptsBatchTx, acquireOrgLedgerAndSpendLockTx, verifyOrgReceiptsTx, or al_receipts triggers."
+description: "Formally verify the append-only, per-org SHA-256 hash-chained receipt ledger under concurrent writers, batch appends, rollbacks, and tamper attempts with TLA+ and TLC. Use whenever editing packages/core/src/receipt.ts, appendReceiptsBatchTx, acquireOrgLedgerAndSpendLockTx, verifyOrgReceiptsTx, or al_receipts triggers."
 ---
 
 # Verify append-only receipt chain
@@ -38,13 +38,13 @@ All 5 checks (`GaplessSequences`, `HashChainIntact`, `OrgChainIsolation`, `Appen
 
 ## How to run
 
-Run the pstack `/statechart` skill against `.agents/skills/verify-receipt-chain/model/ReceiptChain.tla` with its sibling `.cfg` config and `.view.mjs` view, writing output to a new folder outside this repository so generated charts stay out of the checkout.
+Run the TLA+ TLC model checker against `.agents/skills/verify-receipt-chain/model/ReceiptChain.tla` with its sibling `.cfg` config (keeping `.view.mjs` for optional state-graph visualization), writing generated states or charts to a folder outside this repository so build artifacts stay out of the checkout.
 
 ## Interpreting results and updating
 
 - Every caller passing `orgLedgerLockHeld: true` to `appendReceiptsBatchTx` MUST already hold `acquireOrgLedgerAndSpendLockTx` in the same Postgres transaction. If a code change removes that lock or calls `appendReceiptsBatchTx` outside a transaction, update the model to reflect the unsynchronized read and recheck.
 - Verified mutation check: removing `lock1` serialization from `W2AcquireLockOrg1` and `W2CommitSingle` immediately breaks `GaplessSequences` and `HashChainIntact` in TLC.
-- Use `/maintain-formal-verification-skill` when updating this model after intentional receipt-chain changes.
+- Update the `.tla`, `.cfg`, and `.view.mjs` files, re-run TLC, and advance the sync commit whenever intentional receipt-chain changes land.
 
 ## Bounds and what is left out
 

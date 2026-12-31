@@ -366,7 +366,7 @@ describe("apps/cockpit invariants", () => {
   it("resolves selected org strictly within member orgs and preserves org params across Cockpit links", async () => {
     const { resolveSelectedOrgId, withOrgParam } = await import("./lib/org-selection");
     const orgs = [
-      { id: "org_01alpha", slug: "archway-ops", name: "Archway Ops", role: "owner" },
+      { id: "org_01alpha", slug: "fieldwork-ops", name: "Fieldwork Ops", role: "owner" },
       { id: "org_01beta", slug: "fieldwork-goods", name: "Fieldwork Goods", role: "owner" },
     ];
 
