@@ -603,6 +603,7 @@ function Details({
   const pattern = controls.data && matchingPolicyRule(controls.data.policy, a.action)?.action;
   const rulePath = pattern ? "/rules?rule=" + encodeURIComponent(pattern) : "/rules";
   const source = fmt.reported(a) ? "Reported by" : "Asked by";
+  const resultLabel = a.status === "failed" ? "Result" : "Changes";
   const card = projectDecisionCard(a),
     trace = safeTraceUrl(a);
   return (
@@ -622,7 +623,7 @@ function Details({
             value: (a.agentName || a.agentId) + " · " + workspace.date(a.createdAt),
           },
           ...(decider ? [{ label: "Decided by", value: decider }] : []),
-          ...(decided ? [{ label: "Changes", value: a.outcome?.summary || "Not known" }] : []),
+          ...(decided ? [{ label: resultLabel, value: a.outcome?.summary || "Not known" }] : []),
           { label: "Risk", value: fmt.humanizeRisk(a.risk) },
           ...(a.status === "pending_approval"
             ? [{ label: "Approval expires", value: workspace.date(a.expiresAt) }]

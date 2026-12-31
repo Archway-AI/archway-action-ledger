@@ -538,6 +538,7 @@ function Coach({
             onClick={save}
           >
             {busy ? "Saving" : "Save"}
+            {a.status === "failed" && " feedback"}
           </UI.Button>
         </>
       }
