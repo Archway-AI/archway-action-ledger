@@ -9,9 +9,11 @@ export function ListFilter({
   query,
   onSearch,
   menu,
+  selectedLabel = menu.options.find((o) => o.value === menu.value)?.label,
 }: {
   children?: ReactNode;
   label: string;
+  selectedLabel?: string;
   query: string;
   onSearch: (value: string) => void;
   menu: {
@@ -22,7 +24,6 @@ export function ListFilter({
   };
 }) {
   const [open, setOpen] = useState(false);
-  const selected = menu.options.find((o) => o.value === menu.value);
   const inline = usePhoneLayout();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -118,7 +119,7 @@ export function ListFilter({
             onClick={() => menu.onValueChange("")}
           >
             <X aria-hidden="true" className="size-3.5" />
-            <span className="truncate">{selected?.label ?? menu.value}</span>
+            <span className="truncate">{selectedLabel ?? menu.value}</span>
           </UI.Button>
         </div>
       )}

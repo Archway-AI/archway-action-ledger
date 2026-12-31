@@ -82,7 +82,7 @@ const groupOf = (a: CockpitAction) => {
   return a.status === "succeeded" ? "Completed" : "Other outcomes";
 };
 export default function ActivityPage() {
-  const { org } = workspace.useWorkspace();
+  const { org, requests } = workspace.useWorkspace();
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [q, setQ] = useState("");
@@ -109,6 +109,8 @@ export default function ActivityPage() {
   );
   const { notice, retry } = workspace.usePageRead(feed);
   const actions = feed.data?.actions ?? [];
+  const known = agent ? actions.concat(requests.data?.actions ?? []) : [];
+  const orgActions = known.filter((a) => a.orgId === org.id);
   const pinned = actions.find((a) => a.id === id);
   const detail = workspace.useResource(
     useCallback(
@@ -185,6 +187,7 @@ export default function ActivityPage() {
       )}
       <ListFilter
         label="Search activity"
+        selectedLabel={workspace.agentName(agent, orgActions)}
         query={q}
         onSearch={setQ}
         menu={{
