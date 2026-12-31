@@ -2,7 +2,7 @@
   "name": "@archwayai/action-ledger-cockpit",
   "version": "0.2.2",
   "private": true,
-  "description": "Archway Action Ledger Cockpit — calm Decision Inbox, Activity Review, and verifiable Receipt UI built on public @archwayai/ui.",
+  "description": "Archway Action Ledger Cockpit: calm Decision Inbox, Activity Review, and verifiable Receipt UI built on public @archwayai/ui.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

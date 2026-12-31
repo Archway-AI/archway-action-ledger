@@ -1,5 +1,10 @@
 # Archway Action Ledger
 
+[![CI](https://github.com/Archway-AI/archway-action-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/Archway-AI/archway-action-ledger/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@archwayai/action-ledger.svg)](https://www.npmjs.com/package/@archwayai/action-ledger)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17%20%7C%2018-336791.svg)](docs/deploy-vercel-neon.md)
+
 Open-source governance and receipt control layer for AI agents (Apache-2.0): policy rules, UTC daily spend caps, kill switches, human approvals, single-use signed warrants, observe-first hooks, human feedback, and offline-verifiable receipts.
 
 - npm packages: [`@archwayai/action-ledger`](https://www.npmjs.com/package/@archwayai/action-ledger), [`@archwayai/action-ledger-core`](https://www.npmjs.com/package/@archwayai/action-ledger-core), [`@archwayai/action-ledger-server`](https://www.npmjs.com/package/@archwayai/action-ledger-server)
@@ -11,6 +16,18 @@ Open-source governance and receipt control layer for AI agents (Apache-2.0): pol
 AI agents make external writes cheap, which shifts operational risk to authorization and auditability. Action Ledger controls what an agent may change, pauses for human approval when stakes are high, issues a single-use signed warrant before the side effect executes, captures outcomes and human coaching, and writes an offline-verifiable receipt chain.
 
 Calling apps, workflows, MCP gateways, and AI agents keep their own repositories, databases, timers, and third-party SaaS credentials. See [Architecture and roadmap](docs/architecture-and-roadmap.md) for ownership boundaries and security invariants.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Agent["AI Agent"] -->|"1. Propose"| Gate["Action Ledger Policy, Spend Cap, and Kill Switch Gate"]
+  Gate -->|"Needs sign-off"| Human["Human Approval in Cockpit or Slack"]
+  Human -->|"2. Approve"| Warrant["Single-Use Signed Warrant"]
+  Gate -->|"Auto-allowed"| Warrant
+  Warrant -->|"3. Verify and run"| Exec["External Side-Effect Execution"]
+  Exec -->|"4. Consume and seal"| Receipt["Tamper-Evident Hash-Chained Receipt"]
+```
 
 ## Quickstart
 
