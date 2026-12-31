@@ -92,6 +92,7 @@ function show(Page: () => ReactNode, params: string, data = empty, ...answers: u
     <Workspace.Provider
       value={{
         user,
+        orgLabel: "Local",
         org: { id: "org", name: "Local", slug: "local", role: "admin" },
         controls: {
           ...resource,

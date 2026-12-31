@@ -103,6 +103,7 @@ export function useResource<T>(load: () => Promise<T> | undefined, retain = fals
 export const Workspace = createContext<{
   user?: MeResponse["user"];
   org: OrgSummary;
+  orgLabel: string;
   controls: ReturnType<typeof useResource<ControlsResponse>>;
   requests: ReturnType<typeof useResource<Queue>>;
 } | null>(null);

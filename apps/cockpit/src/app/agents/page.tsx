@@ -7,7 +7,7 @@ import { PageActions } from "@archwayai/ui/frame";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
 import * as workspace from "../../components/workspace";
 export default function AgentsPage() {
-  const { org, controls, requests } = workspace.useWorkspace();
+  const { org, orgLabel, controls, requests } = workspace.useWorkspace();
   const display = (id: string) => workspace.agentName(id, requests.data?.actions ?? []);
   const { run, busy, error, message, setError } = workspace.useMutation();
   const [agent, filter] = workspace.useParam("agent");
@@ -92,7 +92,7 @@ export default function AgentsPage() {
       />
       <h2>API keys</h2>
       <p className="text-sm text-ds-muted">
-        Live and development keys can access {org.name} and ask for approval. Keys cannot approve
+        Live and development keys can access {orgLabel} and ask for approval. Keys cannot approve
         requests.
       </p>
       {!rows.length ? (
@@ -217,7 +217,7 @@ export default function AgentsPage() {
             <div className="text-sm text-ds-muted">
               <p>Acts as {id.trim() || "default-agent"}</p>
               <p>
-                Both keys grant access to {org.name}. The key is shown once. Copy it when it
+                Both keys grant access to {orgLabel}. The key is shown once. Copy it when it
                 appears.
               </p>
             </div>

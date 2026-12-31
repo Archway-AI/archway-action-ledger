@@ -3,7 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { cockpitApi } from "./lib/api";
 import HomePage from "./app/page";
-import { choiceQuery, resolveSelectedOrgId, withOrgParam } from "./lib/org-selection";
+import {
+  choiceQuery,
+  membershipLabels,
+  resolveSelectedOrgId,
+  withOrgParam,
+} from "./lib/org-selection";
 import { CockpitFrame, OrganizationPage } from "./components/cockpit-frame";
 
 const place = vi.hoisted(() => ({
@@ -73,6 +78,21 @@ it("carries the need to choose through landing and sign-in without forwarding Co
     /^\/requests\?org=local$/,
   );
   await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/^\/requests$/);
+});
+
+it("distinguishes matching organization names before and after switching", () => {
+  const north = { id: "a", slug: "north", name: "Fieldwork Group", role: "member" };
+  const south = { id: "b", slug: "south", name: " FIELDWORK  GROUP ", role: "owner" };
+  const west = { id: "c", slug: "west", name: "West Coast", role: "member" };
+  const unnamed = { id: "d", slug: "east", name: " ", role: "member" };
+  const labels = membershipLabels([north, south, west, unnamed]);
+  expect(labels(north).title).toBe("north · Fieldwork Group");
+  expect(labels(south).option).toBe("south · FIELDWORK  GROUP");
+  expect(labels(west)).toEqual({ title: "West Coast", option: "West Coast · west" });
+  expect(labels(unnamed)).toEqual({ title: "east", option: "east" });
+  const east = { ...north, name: "East" };
+  expect(membershipLabels([unnamed, east])(east).title).toBe("north · East");
+  expect(membershipLabels([north])(north).title).toBe("Fieldwork Group");
 });
 
 it("does not use Console identifiers, a stored choice or the first membership before explicit selection", () => {

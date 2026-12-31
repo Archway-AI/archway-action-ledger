@@ -11,7 +11,7 @@ const pauseEffect =
   "Agents cannot start work covered by rules. Waiting approvals are on hold. People can still work. Work already started may finish.";
 
 export default function StopsPage() {
-  const { org, controls, requests } = workspace.useWorkspace();
+  const { org, orgLabel, controls, requests } = workspace.useWorkspace();
   const { run, busy, error, message, setError } = workspace.useMutation();
   const [agent, setAgent] = workspace.useParam("pause");
   const [agentReason, setAgentReason] = useState("");
@@ -224,7 +224,7 @@ export default function StopsPage() {
             <span role="alert">This agent is not in the loaded roster. </span>
           )}
           {paused(agent) && <span role="alert">Already paused. </span>}
-          {org.name} · Only {agent} will be paused. {pauseEffect}
+          {orgLabel} · Only {agent} will be paused. {pauseEffect}
           <label className="field-label grid gap-1.5 mt-3 text-ds-foreground">
             Reason
             <UI.Input
@@ -282,8 +282,8 @@ export default function StopsPage() {
           }
         >
           {choice === "all"
-            ? `${org.name}. Reason: ${reason}. ${pauseEffect}`
-            : `${org.name}. ${choice.scope === "action" ? "Action " + choice.target + ". " : ""}Reason: ${choice.reason}. Other stops still apply.`}
+            ? `${orgLabel}. Reason: ${reason}. ${pauseEffect}`
+            : `${orgLabel}. ${choice.scope === "action" ? "Action " + choice.target + ". " : ""}Reason: ${choice.reason}. Other stops still apply.`}
         </workspace.Confirm>
       )}
     </div>

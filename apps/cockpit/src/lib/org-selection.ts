@@ -5,6 +5,23 @@ export interface OrgSummary {
   readonly role: string;
 }
 
+export function membershipLabels(orgs: readonly OrgSummary[]) {
+  const key = (org: OrgSummary) => (org.name.trim() || org.slug).replace(/\s+/g, " ").toLowerCase();
+  const counts = new Map<string, number>();
+  for (const org of orgs) {
+    const name = key(org);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+
+  return (org: OrgSummary) => {
+    const name = org.name.trim();
+    if (!name || name === org.slug) return { title: org.slug, option: org.slug };
+    if (counts.get(key(org)) === 1) return { title: name, option: name + " · " + org.slug };
+    const label = org.slug + " · " + name;
+    return { title: label, option: label };
+  };
+}
+
 export const ORG_STORAGE_KEY = "al_selected_org_id";
 export const ORG_CHANGE_EVENT = "al:org-change";
 

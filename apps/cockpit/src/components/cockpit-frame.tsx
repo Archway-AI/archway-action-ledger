@@ -4,39 +4,15 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Lock, Loader, TriangleAlert } from "lucide-react";
-import { ApiError } from "../lib/api";
 import { useWriteLock } from "../lib/use-write-lock";
-import { failure, type MeResponse } from "../lib/api";
-import {
-  agentName,
-  attention,
-  mayManage,
-  requestLeave,
-  Workspace,
-  LoadFailure,
-  Load,
-  RefreshNotice,
-  Notice,
-  queue,
-  useResource,
-  matches,
-} from "./workspace";
+import { ApiError, cockpitApi, failure, type MeResponse } from "../lib/api";
+import * as workspace from "./workspace";
 import { ListFilter } from "./list-filter";
 import { records } from "./search";
-import { ToastProvider } from "@archwayai/ui/ui";
-import { PageActions, AppFrame, type FrameAction, type FrameNavItem } from "@archwayai/ui/frame";
-import { FilterChips, Button, EmptyState, LonePage } from "@archwayai/ui/ui";
-import { cockpitApi } from "../lib/api";
-import {
-  notifyOrgChanged,
-  ORG_CHANGE_EVENT,
-  readStoredOrgId,
-  choiceQuery,
-  resolveSelectedOrgId,
-  withOrgParam,
-  writeStoredOrgId,
-  type OrgSummary,
-} from "../lib/org-selection";
+import { PageActions, AppFrame, type FrameNavItem } from "@archwayai/ui/frame";
+import { FilterChips, Button, EmptyState, LonePage, ToastProvider } from "@archwayai/ui/ui";
+import * as selection from "../lib/org-selection";
+import type { OrgSummary } from "../lib/org-selection";
 
 type Theme = "light" | "dark" | "auto";
 
@@ -60,15 +36,16 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const router = useRouter();
   const lock = useWriteLock();
   const params = useSearchParams();
-  const choice = choiceQuery(params);
+  const choice = selection.choiceQuery(params);
   const signInHref = "/sign-in" + choice;
   const [account, setAccount] = useState<MeResponse | null>();
   const user = account?.user;
   const orgs = account?.orgs ?? [];
+  const labels = selection.membershipLabels(orgs);
   const userLabel = user?.name || user?.email || null;
   const signedOut = account === null;
-  const [storedOrg, setStoredOrg] = useState<string | null>(readStoredOrgId);
-  const selectedOrgId = resolveSelectedOrgId(orgs, {
+  const [storedOrg, setStoredOrg] = useState<string | null>(selection.readStoredOrgId);
+  const selectedOrgId = selection.resolveSelectedOrgId(orgs, {
     queryOrg: params.get("org"),
     storedOrg,
     choose: !!choice,
@@ -129,19 +106,19 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     if (!selectedOrgId) return;
     setStoredOrg(selectedOrgId);
-    writeStoredOrgId(selectedOrgId);
+    selection.writeStoredOrgId(selectedOrgId);
   }, [selectedOrgId]);
 
   useEffect(() => {
     const restore = (e: Event) => setStoredOrg((e as CustomEvent<string>).detail);
-    window.addEventListener(ORG_CHANGE_EVENT, restore);
-    return () => window.removeEventListener(ORG_CHANGE_EVENT, restore);
+    window.addEventListener(selection.ORG_CHANGE_EVENT, restore);
+    return () => window.removeEventListener(selection.ORG_CHANGE_EVENT, restore);
   }, []);
 
   function onSelectOrg(nextOrgId: string) {
-    requestLeave(() => {
-      notifyOrgChanged(nextOrgId);
-      if (choice) return router.replace(withOrgParam("/requests", nextOrgId));
+    workspace.requestLeave(() => {
+      selection.notifyOrgChanged(nextOrgId);
+      if (choice) return router.replace(selection.withOrgParam("/requests", nextOrgId));
       const next = new URLSearchParams(window.location.search);
       next.set("org", nextOrgId);
       for (const k of ["action", "receipt", "agent", "rule", "new", "pause"]) next.delete(k);
@@ -169,22 +146,18 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
     }
     setAccount(null);
     setStoredOrg(null);
-    writeStoredOrgId(null);
+    selection.writeStoredOrgId(null);
     router.push(signInHref);
   }
 
-  const modeSwitch: FrameAction = {
-    label: mode === "light" ? "Use dark mode" : "Use light mode",
-    onSelect: () => changeTheme(mode === "light" ? "dark" : "light"),
-  };
-
+  const nextMode = mode === "light" ? "dark" : "light";
   const org = orgs.find((o) => o.id === selectedOrgId);
   if (pathname === "/sign-in")
     return (
       <LonePage>
         {children}
-        <Button variant="ghost" size="sm" onClick={modeSwitch.onSelect}>
-          {modeSwitch.label}
+        <Button variant="ghost" size="sm" onClick={() => changeTheme(nextMode)}>
+          Use {nextMode} mode
         </Button>
       </LonePage>
     );
@@ -193,13 +166,13 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
       key={JSON.stringify([user?.userId, org?.id])}
       theme={{ value: theme, onChange: changeTheme }}
       signedOut={signedOut || !!sessionError}
-      {...{ org, orgs, pathname, user, userLabel, onSelectOrg, onSignOut }}
+      {...{ org, orgs, labels, pathname, user, userLabel, onSelectOrg, onSignOut }}
     >
       {signOutError && (
-        <Notice>
+        <workspace.Notice>
           <strong className="mr-1 text-ds-foreground">Could not sign out</strong>{" "}
           <span className="text-ds-muted">Try again from the account menu.</span>
-        </Notice>
+        </workspace.Notice>
       )}
       {signedOut && !sessionError ? (
         <EmptyState
@@ -226,6 +199,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
       ) : choice && orgs.length ? (
         <EmptyState
           icon={<Lock />}
+          className="gap-2"
           title="Choose an organization"
           description="Select the organization whose approvals you want to see."
         >
@@ -233,10 +207,10 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
             <Button
               key={o.id}
               variant="secondary"
-              className="h-auto min-h-10 max-w-full whitespace-normal"
+              className="h-auto min-h-10 min-w-0 max-w-full whitespace-normal"
               onClick={() => onSelectOrg(o.id)}
             >
-              {o.name} · {o.slug}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{labels(o).option}</span>
             </Button>
           ))}
         </EmptyState>
@@ -255,6 +229,7 @@ export function CockpitFrame({ children }: { readonly children: ReactNode }) {
 function OrganizationFrame({
   org,
   orgs,
+  labels,
   pathname,
   user,
   userLabel,
@@ -266,6 +241,7 @@ function OrganizationFrame({
 }: {
   org: OrgSummary | undefined;
   orgs: OrgSummary[];
+  labels: ReturnType<typeof selection.membershipLabels>;
   pathname: string;
   user: MeResponse["user"] | undefined;
   userLabel: string | null;
@@ -276,15 +252,12 @@ function OrganizationFrame({
   children: ReactNode;
 }) {
   const router = useRouter();
-  const selectedOrgId = org?.id ?? null;
-  const controls = useResource(
-    useCallback(
-      () => (selectedOrgId ? cockpitApi.getControls(selectedOrgId) : undefined),
-      [selectedOrgId],
-    ),
+  const orgId = org?.id ?? null;
+  const controls = workspace.useResource(
+    useCallback(() => (orgId ? cockpitApi.getControls(orgId) : undefined), [orgId]),
   );
-  const requests = useResource(
-    useCallback(() => (selectedOrgId ? queue(selectedOrgId) : undefined), [selectedOrgId]),
+  const requests = workspace.useResource(
+    useCallback(() => (orgId ? workspace.queue(orgId) : undefined), [orgId]),
   );
   useEffect(() => {
     if (!org) return;
@@ -301,7 +274,12 @@ function OrganizationFrame({
       document.removeEventListener("visibilitychange", update);
     };
   }, [org, controls.refresh, requests.refresh]);
-  const count = attention(requests.data);
+  const count = workspace.attention(requests.data);
+  const countLoading = count === undefined && (!requests.error || requests.issue === "slow");
+  const approvals =
+    typeof count === "string"
+      ? { ...APPROVALS, count: 500, countAtLeast: true }
+      : { ...APPROVALS, count, countLoading };
   const page = PAGES.find((item) => item.href === pathname) ?? APPROVALS;
   const stops = page === STOPS ? [] : (controls.data?.activeSwitches ?? []);
   // Controls arrive newest first. Always keep an organization pause visible.
@@ -317,7 +295,7 @@ function OrganizationFrame({
   }, [org?.id, page, pathname]);
   const link = (item: FrameNavItem): FrameNavItem => ({
     ...item,
-    href: withOrgParam(item.href, selectedOrgId),
+    href: selection.withOrgParam(item.href, orgId),
   });
 
   return (
@@ -328,12 +306,12 @@ function OrganizationFrame({
       title={page.label}
       {...(org
         ? {
-            organizationName: org.name || org.slug,
+            organizationName: labels(org).title,
             search: {
               label: "Search Action Ledger",
               onSearchApp: async (q: string) => {
                 const open = (href: string) =>
-                  requestLeave(() => router.push(withOrgParam(href, org.id)));
+                  workspace.requestLeave(() => router.push(selection.withOrgParam(href, org.id)));
                 const result = (group: string, p: { href: string; label: string }) => ({
                   group,
                   id: p.href + p.label,
@@ -343,18 +321,20 @@ function OrganizationFrame({
                 const tasks = [
                   { href: "/requests", label: "Review approvals" },
                   { href: "/ledger", label: "Check receipts" },
-                  ...(mayManage(org)
+                  ...(workspace.mayManage(org)
                     ? [
                         { href: "/stops", label: "Pause all agents" },
                         { href: "/agents?new=1", label: "Create key" },
                       ]
                     : []),
                 ]
-                  .filter((p) => matches(q, p.label))
+                  .filter((p) => workspace.matches(q, p.label))
                   .map((p) => result("Do", p));
                 if (!q.trim()) return [...recent.map((p) => result("Recent", p)), ...tasks];
                 return [
-                  ...PAGES.filter((p) => matches(q, p.label)).map((p) => result("Pages", p)),
+                  ...PAGES.filter((p) => workspace.matches(q, p.label)).map((p) =>
+                    result("Pages", p),
+                  ),
                   ...tasks,
                   ...(await records(org.id, q, open, controls.data, requests.data?.actions)),
                 ];
@@ -366,7 +346,7 @@ function OrganizationFrame({
         kind: "menu",
         currentId: page.id,
         ...(org && (page === GENERAL || page === EXPORT)
-          ? { back: { label: "Action Ledger", href: withOrgParam("/requests", org.id) } }
+          ? { back: { label: "Action Ledger", href: selection.withOrgParam("/requests", org.id) } }
           : org
             ? { settings: { ...link(GENERAL), label: "Action Ledger settings" } }
             : {}),
@@ -375,23 +355,7 @@ function OrganizationFrame({
           : page === GENERAL || page === EXPORT
             ? [{ items: [GENERAL, EXPORT].map(link) }]
             : [
-                {
-                  items: [
-                    typeof count === "string"
-                      ? { ...APPROVALS, count: 500, countAtLeast: true }
-                      : {
-                          ...APPROVALS,
-                          count,
-                          countLoading:
-                            !!org &&
-                            count === undefined &&
-                            (!requests.error || requests.issue === "slow"),
-                        },
-                    ACTIVITY,
-                    RECEIPTS,
-                    BRIEF,
-                  ].map(link),
-                },
+                { items: [approvals, ACTIVITY, RECEIPTS, BRIEF].map(link) },
                 { label: "Control", items: [RULES, STOPS, AGENTS].map(link) },
               ],
       }}
@@ -405,10 +369,13 @@ function OrganizationFrame({
                 ...orgs
                   .filter((o) => o.id !== org?.id)
                   .map((o) => ({
-                    label: "Switch to " + o.name + " · " + o.slug,
+                    label: "Switch to " + labels(o).option,
                     onSelect: () => onSelectOrg(o.id),
                   })),
-                { label: "Sign out", onSelect: () => requestLeave(() => void onSignOut()) },
+                {
+                  label: "Sign out",
+                  onSelect: () => workspace.requestLeave(() => void onSignOut()),
+                },
               ],
             },
           }
@@ -419,7 +386,7 @@ function OrganizationFrame({
         {org && (
           <>
             {!controls.data && controls.error && controlPage ? (
-              <LoadFailure
+              <workspace.LoadFailure
                 resource={
                   page === STOPS && controls.issue === "offline"
                     ? {
@@ -433,13 +400,13 @@ function OrganizationFrame({
             ) : (
               (controlPage || (controls.error && (page === GENERAL || page === EXPORT))) &&
               (page === STOPS && controls.data && controls.error ? (
-                <RefreshNotice
+                <workspace.RefreshNotice
                   resource={controls}
                   title="Could not refresh controls"
                   detail="Showing the last loaded stop switches."
                 />
               ) : (
-                <Load resource={controls} />
+                <workspace.Load resource={controls} />
               ))
             )}
             {notices.map((sw) => (
@@ -453,13 +420,13 @@ function OrganizationFrame({
                   {sw.scope === "org"
                     ? "All agents are paused."
                     : sw.scope === "agent" && sw.target
-                      ? agentName(sw.target, requests.data?.actions ?? [])
+                      ? workspace.agentName(sw.target, requests.data?.actions ?? [])
                       : sw.target}
                   {sw.scope === "org" ? " " : " paused · "}“{sw.reason}”
                 </span>
                 <Link
                   className="shrink-0 rounded-md border border-ds-line px-3 py-1.5 text-[0.8125rem] font-medium"
-                  href={withOrgParam("/stops", org.id)}
+                  href={selection.withOrgParam("/stops", org.id)}
                 >
                   Stop switches
                 </Link>
@@ -468,7 +435,7 @@ function OrganizationFrame({
             {remaining > 0 && (
               <Link
                 className="block text-[0.8125rem] text-ds-muted underline"
-                href={withOrgParam("/stops", org.id)}
+                href={selection.withOrgParam("/stops", org.id)}
               >
                 {remaining} more {remaining === 1 ? "stop" : "stops"}
               </Link>
@@ -477,9 +444,11 @@ function OrganizationFrame({
         )}
         {org ? (
           <ToastProvider>
-            <Workspace.Provider value={{ org, controls, requests, user }}>
+            <workspace.Workspace.Provider
+              value={{ org, orgLabel: labels(org).title, controls, requests, user }}
+            >
               <OrganizationPage org={org}>{children}</OrganizationPage>
-            </Workspace.Provider>
+            </workspace.Workspace.Provider>
           </ToastProvider>
         ) : userLabel || signedOut ? (
           children

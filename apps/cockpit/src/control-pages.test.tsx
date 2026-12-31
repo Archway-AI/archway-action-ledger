@@ -37,6 +37,7 @@ function show(Page: typeof Agents, role = "owner", data = controls) {
   return renderToStaticMarkup(
     <Workspace.Provider
       value={{
+        orgLabel: "test · Test",
         org: { id: "org", name: "Test", slug: "test", role },
         controls: { ...resource, data },
         requests: { ...resource, data: undefined },
@@ -46,6 +47,9 @@ function show(Page: typeof Agents, role = "owner", data = controls) {
     </Workspace.Provider>,
   );
 }
+it("names the selected membership in the key access warning", () => {
+  expect(show(Agents)).toContain("test · Test");
+});
 it("keeps the complete rule alongside its two limits and exception", () => {
   const html = show(Rules);
   expect(html).toContain("120 in the smallest unit each");

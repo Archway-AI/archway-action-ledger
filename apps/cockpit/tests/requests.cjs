@@ -78,8 +78,11 @@ async function open(t, scenario) {
             id: "org",
             role: scenario === "viewer" ? "viewer" : "admin",
             name: "Team",
-            slug: "team",
+            slug: scenario === "same-name" ? "north" : "team",
           },
+          ...(scenario === "same-name"
+            ? [{ id: "other", role: "admin", name: "Team", slug: "south" }]
+            : []),
         ],
       });
     if (key === "api-keys") {
@@ -121,7 +124,15 @@ async function open(t, scenario) {
           version: 1,
           rules:
             scenario === "limits"
-              ? [{ action: "refund", mode: "auto", maxAmountCents: 1005, dailyCapCents: 2001 }]
+              ? [
+                  {
+                    action: "refund",
+                    description: "Chipped items",
+                    mode: "auto",
+                    maxAmountCents: 1005,
+                    dailyCapCents: 2001,
+                  },
+                ]
               : [],
         },
       });
@@ -541,14 +552,19 @@ test("Escape in search leaves the request open", async (t) => {
   assert.ok(await button("Approve refund").isVisible());
 });
 
-test("Rules show currency-free limits in minor units", async (t) => {
+test("Rules keep descriptions and currency-free limits visible on desktop and phone", async (t) => {
   const { page } = await open(t, "limits");
   await page.goto(base + "/rules");
-  await page
-    .getByText(
-      /1005 in the smallest unit each · 2001 daily for the whole organization, currency not set/,
-    )
-    .waitFor();
+  const rules = page.getByRole("table", { name: "Current rules" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await rules.getByText(/Chipped items/).waitFor();
+    await rules
+      .getByText(
+        /1005 in the smallest unit each · 2001 daily for the whole organization, currency not set/,
+      )
+      .waitFor();
+  }
 });
 
 for (const [path, endpoint] of Object.entries({
@@ -613,6 +629,19 @@ test("desktop receipt details keep the five table headings and a single action r
     .locator(".aui-side-panel__footer button")
     .evaluateAll((nodes) => nodes.map((n) => n.offsetTop));
   assert.equal(new Set(tops).size, 1);
+});
+
+test("key access and pause confirmation distinguish two memberships named Team", async (t) => {
+  const { page, button } = await open(t, "same-name");
+  await page.goto(base + "/agents?org=org&new=1");
+  await page.getByText(/Both keys grant access to north · Team/).waitFor();
+  await page.goto(base + "/stops?org=org");
+  await page.locator("main input").fill("Review returns");
+  await button("Pause all agents").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /north · Team\. Reason: Review returns/);
+  assert.doesNotMatch(await dialog.innerText(), /south/);
 });
 
 test("pause confirmation repeats what stops and what may finish", async (t) => {
