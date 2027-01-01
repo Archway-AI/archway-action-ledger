@@ -501,7 +501,7 @@ function Coach({
   const leaveDialog = workspace.useGuard(dirty);
   const viewer = org.role === "viewer";
   const tooLong = note.trim().length > 1000;
-  const saveDisabled = busy || viewer || tooLong;
+  const readOnly = viewer || busy;
   function cancel() {
     if (!busy) workspace.requestLeave(close);
   }
@@ -532,8 +532,10 @@ function Coach({
       onClose={cancel}
       footer={
         <>
-          <UI.Button onClick={cancel}>Cancel</UI.Button>
-          <UI.Button variant="primary" disabled={saveDisabled} onClick={save}>
+          <UI.Button onClick={cancel} disabled={busy}>
+            Cancel
+          </UI.Button>
+          <UI.Button variant="primary" disabled={readOnly || tooLong} onClick={save}>
             {busy ? "Saving" : "Save"}
             {a.status === "failed" && " feedback"}
           </UI.Button>
@@ -570,7 +572,7 @@ function Coach({
           <small role="status">Only owners, administrators and approvers can save feedback.</small>
         )}
         {(!viewer || dirty) && (
-          <fieldset className="stack feedback-form" disabled={viewer} aria-label="Feedback">
+          <fieldset className="stack feedback-form" disabled={readOnly} aria-label="Feedback">
             {viewer && <legend>Unsaved feedback</legend>}
             <UI.FilterChips
               label="Your view"
@@ -612,7 +614,7 @@ function Coach({
             View receipt {receipt}
           </Link>
         )}
-        {error && (
+        {!busy && error && (
           <p role="alert" className="text-[0.8125rem]">
             {fmt.formatSentence(error)}
           </p>
