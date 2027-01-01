@@ -70,7 +70,7 @@ function activityTime({ createdAt: iso, status }: CockpitAction) {
   if (!Number.isFinite(created.getTime())) return "-";
   const minutes = Math.floor((Date.now() - created.getTime()) / 60000);
   if (minutes >= 0 && (status === "executing" || (status === "failed" && minutes < 1440)))
-    return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h";
+    return minutes < 60 ? minutes + " min ago" : Math.floor(minutes / 60) + " h ago";
   return created.toDateString() === new Date().toDateString()
     ? created.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
     : workspace.date(iso);

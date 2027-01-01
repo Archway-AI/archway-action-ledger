@@ -1060,7 +1060,7 @@ test("activity loading keeps the column labels while feedback is pending", async
       "Work",
       "Store",
       "State",
-      "Time",
+      "Created",
     ]);
   } finally {
     resume();

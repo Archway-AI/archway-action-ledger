@@ -748,8 +748,8 @@ it("shows elapsed time for working and failed requests", () => {
     createdAt: new Date(Date.now() - (i ? 3600000 : 120000)).toISOString(),
   }));
   const html = show(Activity, "", empty, { actions, feedback: [] });
-  expect(html).toContain(">2 min</time>");
-  expect(html).toContain(">1 h</time>");
+  expect(html).toContain(">2 min ago</time>");
+  expect(html).toContain(">1 h ago</time>");
 });
 
 it("prints the date and time of a failure after a day", () => {

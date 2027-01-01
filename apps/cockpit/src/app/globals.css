@@ -382,11 +382,21 @@ textarea[aria-invalid="true"] {
 }
 @media (width < 48rem) {
   [data-slot="data-table"]:has(
-    table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+    table:is(
+      [aria-label="Known agents"],
+      [aria-label="API keys"],
+      [aria-label="Active stops"],
+      [aria-label="Stops at last check"]
+    )
   ) {
     border: 0;
   }
-  .aui-table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+  .aui-table:is(
+      [aria-label="Known agents"],
+      [aria-label="API keys"],
+      [aria-label="Active stops"],
+      [aria-label="Stops at last check"]
+    )
     tbody
     tr {
     padding-inline: 0;
