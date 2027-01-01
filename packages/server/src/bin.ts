@@ -33,7 +33,7 @@ async function main() {
   const port = Number(process.env["PORT"] ?? "4100");
   const host = process.env["HOST"] ?? "0.0.0.0";
   const origin = process.env["ACTION_LEDGER_ORIGIN"] ?? `http://localhost:${port}`;
-  const cockpitOrigin = process.env["COCKPIT_ORIGIN"] ?? "http://localhost:4101";
+  const cockpitOrigin = process.env["COCKPIT_ORIGIN"] ?? "http://localhost:4111";
 
   if (!authSecret || !warrantSecret) {
     console.error(

@@ -6,9 +6,9 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 4101",
+    "dev": "next dev -p 4111",
     "build": "next build",
-    "start": "next start -p 4101",
+    "start": "next start -p 4111",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -37,7 +37,7 @@ describe("@archwayai/action-ledger", () => {
               risk: "standard",
               status: "approved",
               policyReason: "policy_auto_allowed",
-              approvalUrl: "http://localhost:4101/requests?action=act_1",
+              approvalUrl: "http://localhost:4111/requests?action=act_1",
               expiresAt: "2026-12-12T20:00:00.000Z",
             },
             warrant: "war_v1.payload.sig",
@@ -111,7 +111,7 @@ describe("@archwayai/action-ledger", () => {
               risk: "high",
               status: "pending_approval",
               policyReason: "exceeds_max_amount_cap",
-              approvalUrl: "http://localhost:4101/requests?action=act_refund_1",
+              approvalUrl: "http://localhost:4111/requests?action=act_refund_1",
               expiresAt: "2026-12-12T20:00:00.000Z",
             },
             receipt: { id: "rcpt_1", seq: 1, hash: "e".repeat(64) },
@@ -242,7 +242,7 @@ describe("@archwayai/action-ledger", () => {
               risk: "standard",
               status: "approved",
               policyReason: "policy_auto_allowed",
-              approvalUrl: "http://localhost:4101/requests?action=act_err",
+              approvalUrl: "http://localhost:4111/requests?action=act_err",
               expiresAt: "2026-12-12T20:00:00.000Z",
             },
             warrant: "war_v1.payload.sig",
@@ -352,7 +352,7 @@ describe("@archwayai/action-ledger", () => {
               risk: "standard",
               status: "approved",
               policyReason: "policy_auto_allowed",
-              approvalUrl: "http://localhost:4101/requests?action=act_amb",
+              approvalUrl: "http://localhost:4111/requests?action=act_amb",
               expiresAt: "2026-12-12T20:00:00.000Z",
             },
             warrant: "war_v1.payload.sig",
@@ -508,7 +508,7 @@ describe("@archwayai/action-ledger", () => {
               policyViolation: false,
               status: "recorded",
               policyReason: "unmanaged_action_observed",
-              approvalUrl: "http://localhost:4101/requests?action=act_rec_1",
+              approvalUrl: "http://localhost:4111/requests?action=act_rec_1",
               expiresAt: "2026-12-18T20:00:00.000Z",
             },
             receipt: { id: "rcpt_1", seq: 1, hash: "b".repeat(64) },
@@ -651,7 +651,7 @@ describe("@archwayai/action-ledger", () => {
               risk: "standard",
               status: "pending_approval",
               policyReason: "no_matching_policy_rule",
-              approvalUrl: "http://localhost:4101/requests?action=act_enf_1",
+              approvalUrl: "http://localhost:4111/requests?action=act_enf_1",
               expiresAt: "2026-12-20T18:00:00.000Z",
             },
             receipt: { id: "rcpt_enf_1", seq: 1, hash: "b".repeat(64) },
@@ -674,7 +674,7 @@ describe("@archwayai/action-ledger", () => {
     expect((await runHookPre(modeLedger, hookStdin, { mode: "advisory" })).exitCode).toBe(0);
     const enforced = await runHookPre(modeLedger, hookStdin, { mode: "enforce" });
     expect(enforced.exitCode).toBe(2);
-    expect(enforced.stderr).toContain("http://localhost:4101/requests?action=act_enf_1");
+    expect(enforced.stderr).toContain("http://localhost:4111/requests?action=act_enf_1");
 
     const postOk = await runHookPost(
       ledger,

@@ -22,7 +22,7 @@ Only show stores named by the request. Report a request to Console only when no 
 
 ## Run locally
 
-Run `pnpm --filter ./apps/cockpit dev` and open port 4101.
+Run `pnpm --filter ./apps/cockpit dev` and open port 4111.
 
 ## The design for this app
 

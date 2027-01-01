@@ -51,13 +51,13 @@ describe.skipIf(!TEST_DATABASE_URL)(
       pool,
       origin: "http://localhost:4100/",
       secret: AUTH_SECRET,
-      trustedOrigins: ["http://localhost:4100/", "http://localhost:4101/"],
+      trustedOrigins: ["http://localhost:4100/", "http://localhost:4111/"],
     });
     const service = createActionLedgerService({
       pool,
       auth,
       warrantSecret: WARRANT_SECRET,
-      cockpitOrigin: "http://localhost:4101",
+      cockpitOrigin: "http://localhost:4111",
       slack: mockSlack,
       now: () => fakeNow,
     });
@@ -65,10 +65,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
       auth,
       service,
       origin: "http://localhost:4100",
-      cockpitOrigin: "http://localhost:4101",
+      cockpitOrigin: "http://localhost:4111",
       slackSigningSecret: SLACK_SECRET,
     });
-    const COCKPIT_ORIGIN = "http://localhost:4101";
+    const COCKPIT_ORIGIN = "http://localhost:4111";
 
     let orgA!: { orgId: string; userId: string; apiKey: string; agentId: string; cookie: string };
     let orgB!: { orgId: string; userId: string; apiKey: string; agentId: string; cookie: string };
@@ -913,7 +913,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
           pool: runtimePool,
           origin: "http://localhost:4100/",
           secret: AUTH_SECRET,
-          trustedOrigins: ["http://localhost:4100/", "http://localhost:4101/", previewOrigin],
+          trustedOrigins: ["http://localhost:4100/", "http://localhost:4111/", previewOrigin],
         });
         const runtimeService = createActionLedgerService({
           pool: runtimePool,

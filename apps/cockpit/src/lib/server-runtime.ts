@@ -45,9 +45,9 @@ export function resolveRuntimeOrigins(
   if (explicitOrigin) {
     origin = explicitOrigin;
   } else if (vercelEnv === "preview") {
-    origin = branchOrigin ?? deployOrigin ?? "http://localhost:4101";
+    origin = branchOrigin ?? deployOrigin ?? "http://localhost:4111";
   } else {
-    origin = prodOrigin ?? deployOrigin ?? "http://localhost:4101";
+    origin = prodOrigin ?? deployOrigin ?? "http://localhost:4111";
   }
 
   const cockpitOrigin = toHttpsOrigin(env["COCKPIT_ORIGIN"]) ?? origin;
