@@ -49,7 +49,7 @@ function createHarness(options: {
     auth,
     service,
     origin: "http://localhost:4100",
-    cockpitOrigin: "http://localhost:4101",
+    cockpitOrigin: "http://localhost:4111",
   });
 
   return { app, getAttentionSummary };

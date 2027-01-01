@@ -34,7 +34,7 @@ function makeAction(overrides: Partial<CockpitAction> = {}): CockpitAction {
     policyReason: "exceeds_max_amount_cap",
     expiresAt: "2026-12-14T00:00:00.000Z",
     createdAt: "2026-12-13T23:45:00.000Z",
-    approvalUrl: "http://localhost:4101/requests?action=act_01",
+    approvalUrl: "http://localhost:4111/requests?action=act_01",
     ...overrides,
   };
 }
@@ -330,6 +330,11 @@ describe("apps/cockpit invariants", () => {
     expect(explicit.trustedOrigins).toContain("https://api.example.com");
     expect(explicit.trustedOrigins).toContain("https://app.example.com");
     expect(explicit.trustedOrigins).toContain("https://action-ledger-abc123.vercel.app");
+
+    const localDefault = resolveRuntimeOrigins({});
+    expect(localDefault.origin).toBe("http://localhost:4111");
+    expect(localDefault.cockpitOrigin).toBe("http://localhost:4111");
+    expect(localDefault.trustedOrigins).toEqual(["http://localhost:4111"]);
   });
 
   it("fails closed with 503 + no-store when embedded server env vars are unset or invalid", async () => {
@@ -339,7 +344,7 @@ describe("apps/cockpit invariants", () => {
     const prevWarrant = process.env["ACTION_LEDGER_WARRANT_SECRET"];
     delete process.env["DATABASE_URL"];
     try {
-      const res = await handleActionLedgerRequest(new Request("http://localhost:4101/health"));
+      const res = await handleActionLedgerRequest(new Request("http://localhost:4111/health"));
       expect(res.status).toBe(503);
       expect(res.headers.get("cache-control")).toBe("no-store");
       const body = (await res.json()) as { code: string };
@@ -348,7 +353,7 @@ describe("apps/cockpit invariants", () => {
       process.env["DATABASE_URL"] = "postgres://al_app:pass@127.0.0.1:5432/test";
       process.env["ACTION_LEDGER_AUTH_SECRET"] = "short";
       process.env["ACTION_LEDGER_WARRANT_SECRET"] = "short";
-      const badRes = await handleActionLedgerRequest(new Request("http://localhost:4101/health"));
+      const badRes = await handleActionLedgerRequest(new Request("http://localhost:4111/health"));
       expect(badRes.status).toBe(503);
       expect(badRes.headers.get("cache-control")).toBe("no-store");
       const badBody = (await badRes.json()) as { code: string };
@@ -460,7 +465,7 @@ describe("apps/cockpit invariants", () => {
         "https://ledger.example.com",
       ),
     ).toBe(true);
-    expect(isSafeOAuthRedirectUrl("http://localhost:4101/requests", "http://localhost:4101")).toBe(
+    expect(isSafeOAuthRedirectUrl("http://localhost:4111/requests", "http://localhost:4111")).toBe(
       true,
     );
     expect(isSafeOAuthRedirectUrl("javascript:alert(1)", "https://ledger.example.com")).toBe(false);

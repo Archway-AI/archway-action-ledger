@@ -55,7 +55,7 @@ Start Cockpit in another terminal.
 pnpm --filter @archwayai/action-ledger-cockpit dev
 ```
 
-Sign in at `http://localhost:4101/sign-in` with `demo@archway.test` and `demo-password-1234`, or boot Postgres 18 and the API server with Docker Compose. The Compose `db-init` step applies migrations as the owner role and bootstraps the least-privilege `al_app` (`NOSUPERUSER NOBYPASSRLS`) role for `server`.
+Sign in at `http://localhost:4111/sign-in` with `demo@archway.test` and `demo-password-1234`, or boot Postgres 18 and the API server with Docker Compose. The Compose `db-init` step applies migrations as the owner role and bootstraps the least-privilege `al_app` (`NOSUPERUSER NOBYPASSRLS`) role for `server`.
 
 ```bash
 ACTION_LEDGER_BOOTSTRAP_ORG=acme \

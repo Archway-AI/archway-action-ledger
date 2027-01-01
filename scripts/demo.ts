@@ -14,7 +14,7 @@ const DATABASE_URL =
   "postgres://archway:archway_dev_password@127.0.0.1:54329/archway_action_ledger";
 const PORT = Number(process.env["PORT"] ?? "4100");
 const API_ORIGIN = process.env["ACTION_LEDGER_ORIGIN"] ?? `http://localhost:${PORT}`;
-const COCKPIT_ORIGIN = process.env["COCKPIT_ORIGIN"] ?? "http://localhost:4101";
+const COCKPIT_ORIGIN = process.env["COCKPIT_ORIGIN"] ?? "http://localhost:4111";
 
 async function main() {
   const pool = createPool(DATABASE_URL);
@@ -36,7 +36,7 @@ async function main() {
     secret:
       process.env["ACTION_LEDGER_AUTH_SECRET"] ??
       "dev-only-change-me-at-least-32-chars-auth-secret!!",
-    trustedOrigins: [API_ORIGIN, COCKPIT_ORIGIN, "http://127.0.0.1:4100", "http://127.0.0.1:4101"],
+    trustedOrigins: [API_ORIGIN, COCKPIT_ORIGIN, "http://127.0.0.1:4100", "http://127.0.0.1:4111"],
   });
   const service = createActionLedgerService({
     pool,
