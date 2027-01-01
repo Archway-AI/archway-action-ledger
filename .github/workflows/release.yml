@@ -20,7 +20,7 @@ jobs:
     environment: npm-publish
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -28,7 +28,7 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d archway_action_ledger_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d archway_action_ledger_test"
           --health-interval 2s
           --health-timeout 2s
           --health-retries 15

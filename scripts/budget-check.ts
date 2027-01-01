@@ -109,7 +109,7 @@ if (privateDeps.length > 0) {
 }
 if (memoryDbDeps.length > 0) {
   failures.push(
-    `in-memory DB emulator dependencies forbidden; test directly against Postgres 17 via pnpm test:pg:\n  ${memoryDbDeps.join("\n  ")}`,
+    `in-memory DB emulator dependencies forbidden; test directly against Postgres 18 via pnpm test:pg:\n  ${memoryDbDeps.join("\n  ")}`,
   );
 }
 

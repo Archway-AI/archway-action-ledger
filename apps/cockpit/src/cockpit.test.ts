@@ -497,7 +497,7 @@ describe("apps/cockpit invariants", () => {
       summarizeFeedback,
     } = await import("./lib/format");
 
-    expect(humanizeActor("human", "Mike Weber")).toBe("Mike Weber");
+    expect(humanizeActor("human", "Alex Rivera")).toBe("Alex Rivera");
     expect(humanizeActor("user", "usr_01abc")).toBe("User usr_01abc");
     expect(humanizeActor("agent", "agt_support_cx")).toBe("Agent agt_support_cx");
 

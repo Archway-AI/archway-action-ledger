@@ -18,7 +18,7 @@ Archway Action Ledger takes a third path. It is an Apache-2.0 governance and rec
 3. Evidence-first approval interfaces. Humans review items in a 5-view Next.js Cockpit built on `@archwayai/ui` (`/requests`, `/activity`, `/ledger`, `/brief`, `/controls`) and in Slack Model D, where Slack acts as a signed verdict courier rather than an authority.
 4. Honest failure tracking. Distributed writes fail ambiguously. Uncompleted expired warrants transition to `outcome_unknown` and route to human reconciliation instead of reporting success.
 5. PII-free, offline-verifiable proof. `al_receipts` stores keyed organization-scoped `subj_<32hex>` HMACs in an append-only SHA-256 hash chain blocked from `UPDATE`, `DELETE`, and `TRUNCATE` by Postgres triggers. Anyone can verify an exported receipt file offline without database or network access.
-6. Mechanical scope enforcement. CI enforces package, LOC, migration, dependency, clean-room hygiene, and real Postgres 17 `FORCE ROW LEVEL SECURITY` constraints via `pnpm verify`, `pnpm pack:check`, and `pnpm test:pg`.
+6. Mechanical scope enforcement. CI enforces package, LOC, migration, dependency, clean-room hygiene, and real Postgres 18 `FORCE ROW LEVEL SECURITY` constraints via `pnpm verify`, `pnpm pack:check`, and `pnpm test:pg`.
 
 ## 3. Ownership boundary
 
@@ -58,6 +58,7 @@ Size and clean-room limits live in [`scripts/budget-check.ts`](../scripts/budget
 - Slack Model D ergonomics from live use, including decline-reason modals and ephemeral expiry handling on stale approval cards.
 - Role-based approval routing and dual-approval quorum for `critical` risk actions.
 - Key rotation support for `ACTION_LEDGER_WARRANT_SECRET` with a dual-key verification window.
+- Additional approval couriers beyond Cockpit and Slack Model D (Microsoft Teams, SMS, and email).
 
 ### Future in `v1.0`
 
