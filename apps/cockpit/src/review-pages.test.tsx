@@ -553,6 +553,58 @@ it("only calls a receipt unchanged inside a successful check", () => {
   expect(html).toContain("Not checked");
   expect(html).not.toContain("Unchanged");
 });
+function isDisabled(html: string | undefined, control: RegExp) {
+  if (html === undefined) throw new Error("Missing feedback panel");
+  const attributes = html.match(control)?.[1];
+  if (attributes === undefined) throw new Error("Missing feedback control");
+  const names = attributes
+    .replace(/="[^"]*"/g, "")
+    .trim()
+    .split(/\s+/);
+  return names.includes("disabled");
+}
+
+function feedbackPanel(role: string) {
+  function WithRole() {
+    const state = useWorkspace();
+    return (
+      <Workspace.Provider value={{ ...state, org: { ...state.org, role } }}>
+        <Activity />
+      </Workspace.Provider>
+    );
+  }
+  const feedback = [{ actionId: action.id, signal: "reinforce", note: "Confirmed delivery" }];
+  return show(
+    WithRole,
+    "action=order",
+    empty,
+    { actions: [action], feedback },
+    { action, receipts: [receipt] },
+  ).split("<aside>")[1];
+}
+
+it("viewer feedback shows the result and receipt without offering unsavable edits", () => {
+  const panel = feedbackPanel("viewer");
+  expect(panel).toContain("Refund received");
+  expect(panel).toContain("Previous feedback · Good call · Confirmed delivery");
+  expect(panel).toContain("View receipt 1");
+  expect(panel).toContain("Only owners, administrators and approvers can save feedback.");
+  expect(panel).toContain('data-unsaved="false"');
+  expect(panel).not.toMatch(/<textarea|Reason, optional|Needs change/);
+  expect(isDisabled(panel, /<button\b([^>]*)>Save<\/button>/)).toBe(true);
+});
+
+it.each(["owner", "admin", "approver"])("feedback editor remains available to %s", (role) => {
+  const panel = feedbackPanel(role);
+  expect(panel).toContain("Needs change");
+  expect(panel).toContain("Reason, optional");
+  expect(panel).toContain("<textarea");
+  expect(panel).toContain("Up to 1,000 characters");
+  expect(panel).not.toContain("Only owners");
+  expect(isDisabled(panel, /<fieldset\b([^>]*)>/)).toBe(false);
+  expect(isDisabled(panel, /<button\b([^>]*)>Save<\/button>/)).toBe(false);
+});
+
 it("links feedback to a returned receipt for the same action", () => {
   const html = show(
     Activity,

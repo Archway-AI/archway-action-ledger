@@ -499,6 +499,9 @@ function Coach({
   const [busy, setBusy] = useState(false);
   const dirty = !!(note || reason || signal !== "direct");
   const leaveDialog = workspace.useGuard(dirty);
+  const viewer = org.role === "viewer";
+  const tooLong = note.trim().length > 1000;
+  const saveDisabled = busy || viewer || tooLong;
   function cancel() {
     if (!busy) workspace.requestLeave(close);
   }
@@ -530,11 +533,7 @@ function Coach({
       footer={
         <>
           <UI.Button onClick={cancel}>Cancel</UI.Button>
-          <UI.Button
-            variant="primary"
-            disabled={busy || org.role === "viewer" || note.trim().length > 1000}
-            onClick={save}
-          >
+          <UI.Button variant="primary" disabled={saveDisabled} onClick={save}>
             {busy ? "Saving" : "Save"}
             {a.status === "failed" && " feedback"}
           </UI.Button>
@@ -567,31 +566,39 @@ function Coach({
           </a>
         )}
 
-        <UI.FilterChips
-          label="Your view"
-          value={signal}
-          onValueChange={setSignal}
-          options={signals.map((value) => ({
-            value,
-            label: value === "reinforce" ? "Good call" : fmt.humanizeFeedbackSignal(value),
-          }))}
-        />
-        <h2>Reason, optional</h2>
-        <UI.FilterChips
-          label="Reason"
-          className="gap-2! max-w-[20.75rem]"
-          value={reason ?? ""}
-          onValueChange={(v) => setReason(v === reason || !v ? undefined : v)}
-          options={[
-            { value: "" as const, label: "None" },
-            ...REASON_CHIPS.map((value) => ({ value, label: fmt.humanizeReasonCode(value) })),
-          ]}
-        />
-        <label>
-          Note, optional
-          <UI.Textarea rows={4} value={note} onChange={(e) => setNote(e.target.value)} />
-        </label>
-        <small role={note.trim().length > 1000 ? "alert" : undefined}>Up to 1,000 characters</small>
+        {viewer && (
+          <small role="status">Only owners, administrators and approvers can save feedback.</small>
+        )}
+        {(!viewer || dirty) && (
+          <fieldset className="stack feedback-form" disabled={viewer} aria-label="Feedback">
+            {viewer && <legend>Unsaved feedback</legend>}
+            <UI.FilterChips
+              label="Your view"
+              value={signal}
+              onValueChange={setSignal}
+              options={signals.map((value) => ({
+                value,
+                label: value === "reinforce" ? "Good call" : fmt.humanizeFeedbackSignal(value),
+              }))}
+            />
+            <h2>Reason, optional</h2>
+            <UI.FilterChips
+              label="Reason"
+              className="gap-2! max-w-[20.75rem]"
+              value={reason ?? ""}
+              onValueChange={(v) => setReason(v === reason || !v ? undefined : v)}
+              options={[
+                { value: "" as const, label: "None" },
+                ...REASON_CHIPS.map((value) => ({ value, label: fmt.humanizeReasonCode(value) })),
+              ]}
+            />
+            <label>
+              Note, optional
+              <UI.Textarea rows={4} value={note} onChange={(e) => setNote(e.target.value)} />
+            </label>
+            <small role={tooLong ? "alert" : undefined}>Up to 1,000 characters</small>
+          </fieldset>
+        )}
         {feedback && <small>Previous feedback · {feedback}</small>}
         {receipt && (
           <Link
@@ -604,11 +611,6 @@ function Coach({
           >
             View receipt {receipt}
           </Link>
-        )}
-        {org.role === "viewer" && (
-          <small>
-            You can view this feedback. Only owners, administrators and approvers can save it.
-          </small>
         )}
         {error && (
           <p role="alert" className="text-[0.8125rem]">
