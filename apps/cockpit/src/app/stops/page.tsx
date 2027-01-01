@@ -10,6 +10,13 @@ import * as workspace from "../../components/workspace";
 const pauseEffect =
   "Agents cannot start work covered by rules. Waiting approvals are on hold. People can still work. Work already started may finish.";
 
+const agentDetails = (target: string | null | undefined) =>
+  target && (
+    <UI.Disclosure summary="For developers">
+      Agent ID: <code>{target}</code>
+    </UI.Disclosure>
+  );
+
 export default function StopsPage() {
   const { org, orgLabel, controls, requests } = workspace.useWorkspace();
   const { run, busy, error, message, setError } = workspace.useMutation();
@@ -36,12 +43,6 @@ export default function StopsPage() {
   const warning = stale && <span role="alert">Stop status may have changed. </span>;
   const releasingAgent =
     choice && choice !== "all" && choice.scope === "agent" ? choice.target : null;
-  const identity = (target: string | null | undefined) =>
-    target && (
-      <UI.Disclosure summary="For developers">
-        Agent ID: <code>{target}</code>
-      </UI.Disclosure>
-    );
   const can = workspace.mayManage(org);
   const globalStop = stops.find((s) => s.scope === "org");
   return (
@@ -199,7 +200,7 @@ export default function StopsPage() {
         <workspace.Confirm
           title={"Pause " + display(agent) + "?"}
           label="Pause agent"
-          details={identity(agent)}
+          details={agentDetails(agent)}
           busy={busy}
           blocked={
             !agentReason.trim() || paused(agent) || agent.length > 256 || !agents.includes(agent)
@@ -260,7 +261,7 @@ export default function StopsPage() {
                 ? "Release the stop on " + display(releasingAgent) + "?"
                 : "Release this stop?"
           }
-          details={identity(releasingAgent)}
+          details={agentDetails(releasingAgent)}
           label={choice === "all" ? "Pause all agents" : "Resume"}
           onCancel={() => {
             setChoice(undefined);

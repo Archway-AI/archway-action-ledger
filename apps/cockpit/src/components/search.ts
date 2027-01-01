@@ -5,11 +5,8 @@ import type { FrameSearchResult } from "@archwayai/ui/frame";
 import * as api from "../lib/api";
 import { agentName, matches, label, words } from "./workspace";
 function offline(error: unknown): undefined {
-  if (
-    error instanceof api.ConnectionError ||
-    (error instanceof api.ApiError && error.status >= 500)
-  )
-    return;
+  if (error instanceof api.ConnectionError) return;
+  if (error instanceof api.ApiError && error.status >= 500) return;
   throw error;
 }
 
@@ -17,8 +14,8 @@ export async function records(
   org: string,
   q: string,
   open: (href: string) => void,
-  controls?: api.ControlsResponse,
-  pending?: api.CockpitAction[],
+  controls: api.ControlsResponse | undefined,
+  pending: api.CockpitAction[] | undefined,
 ) {
   const [actions, receipts] = await Promise.all([
     api.cockpitApi.listActions(org, { limit: 100 }).catch(offline),
@@ -59,6 +56,11 @@ export async function records(
   }
   if (!actions) add("Unavailable", "actions", "Recent actions", "Open Approvals", "/requests");
   if (!receipts) add("Unavailable", "receipts", "Receipts", "Open Receipts", "/ledger");
+  if (!pending) add("Unavailable", "queue", "Approval queue", "Open Approvals", "/requests");
+  if (!controls) {
+    add("Unavailable", "rules", "Rules", "Open Rules", "/rules");
+    add("Unavailable", "keys", "Agents and keys", "Open Agents and keys", "/agents");
+  }
   for (const a of known) {
     const status =
       a.status === "pending_approval"

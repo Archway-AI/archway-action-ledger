@@ -408,29 +408,30 @@ it("requires every completion in the group to have a dated receipt", () => {
   expect(html).not.toContain("Done today");
 });
 
+function LastStops({ paused }: { paused: boolean }) {
+  const current = useWorkspace();
+  const controls = current.controls;
+  if (!controls.data) throw new Error("Missing control fixture");
+  const activeSwitches = paused
+    ? [{ id: "one", scope: "org" as const, target: null, reason: "Review inventory" }]
+    : [];
+  return (
+    <Workspace.Provider
+      value={{
+        ...current,
+        controls: {
+          ...controls,
+          error: "Refresh failed",
+          data: { ...controls.data, activeSwitches },
+        },
+      }}
+    >
+      <Stops />
+    </Workspace.Provider>
+  );
+}
+
 it("labels the last known stop state when refresh fails", () => {
-  function LastStops({ paused }: { paused: boolean }) {
-    const current = useWorkspace();
-    const controls = current.controls;
-    if (!controls.data) throw new Error("Missing control fixture");
-    const activeSwitches = paused
-      ? [{ id: "one", scope: "org" as const, target: null, reason: "Review inventory" }]
-      : [];
-    return (
-      <Workspace.Provider
-        value={{
-          ...current,
-          controls: {
-            ...controls,
-            error: "Refresh failed",
-            data: { ...controls.data, activeSwitches },
-          },
-        }}
-      >
-        <Stops />
-      </Workspace.Provider>
-    );
-  }
   const none = show(() => <LastStops paused={false} />, "", empty);
   expect(none).toContain("No stops at last check.");
   expect(none).not.toContain("No stops are on.");
@@ -791,6 +792,12 @@ it("only adds the matching completion summary to a receipt", () => {
   expect(result("action.failed")).not.toContain("Refund received");
 });
 
+const searchControls = {
+  policy: { version: 1, rules: [{ action: "cup.ship", mode: "require_approval" as const }] },
+  activeSwitches: [],
+  apiKeys: [],
+};
+
 it("partial search keeps recent actions and reports unavailable receipts", async () => {
   const go = vi.fn();
   const read = vi.fn(async (url: string) => {
@@ -799,11 +806,11 @@ it("partial search keeps recent actions and reports unavailable receipts", async
   });
   vi.stubGlobal("fetch", read);
   try {
-    const rows = await records("org", "cup", go);
+    const rows = await records("org", "cup", go, searchControls, undefined);
     expect(read).toHaveBeenCalledTimes(2);
     expect(rows.find((x) => x.group === "Actions")?.hint).toBe("Latest 100");
-    const unavailable = rows.find((x) => x.group === "Unavailable");
-    expect(unavailable?.label).toBe("Receipts");
+    const unavailable = rows.find((x) => x.label === "Receipts");
+    expect(unavailable?.group).toBe("Unavailable");
     unavailable?.onSelect();
     expect(go).toHaveBeenCalledExactlyOnceWith("/ledger");
   } finally {
@@ -814,11 +821,6 @@ it("partial search keeps recent actions and reports unavailable receipts", async
 it("partial search keeps matching receipts, local rules and the loaded queue after a server failure", async () => {
   const go = vi.fn();
   const calls: string[] = [];
-  const controls = {
-    policy: { version: 1, rules: [{ action: "cup.ship", mode: "require_approval" as const }] },
-    activeSwitches: [],
-    apiKeys: [],
-  };
   vi.stubGlobal("fetch", async (url: string) => {
     const u = new URL(url, "https://example.org");
     calls.push(u.pathname + u.search);
@@ -827,14 +829,14 @@ it("partial search keeps matching receipts, local rules and the loaded queue aft
       : Response.json({ receipts: [receipt] });
   });
   try {
-    const rows = await records("org", "cup", go, controls, [
+    const rows = await records("org", "cup", go, searchControls, [
       { ...action, status: "pending_approval" },
     ]);
-    expect(calls.sort()).toEqual([
+    expect(calls.toSorted()).toEqual([
       "/v1/orgs/org/actions?limit=100",
       "/v1/orgs/org/receipts?limit=200",
     ]);
-    expect(rows.map((x) => x.group).sort()).toEqual([
+    expect(rows.map((x) => x.group).toSorted()).toEqual([
       "Actions",
       "Receipts",
       "Rules",
@@ -855,10 +857,10 @@ it("partial search keeps matching receipts, local rules and the loaded queue aft
 it("partial search keeps the full scope hint and the freshest copy of a queued action", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ actions: [action], receipts: [] }));
   try {
-    const rows = await records("org", "cup", vi.fn(), undefined, [
+    const rows = await records("org", "cup", vi.fn(), searchControls, [
       { ...action, summary: "Former cup" },
     ]);
-    expect(rows).toHaveLength(1);
+    expect(rows.map((x) => x.group)).toEqual(["Actions", "Rules"]);
     expect(rows[0]?.hint).toBe("Queue + latest 100");
     expect(rows[0]?.label).toBe(action.summary);
   } finally {
@@ -869,9 +871,49 @@ it("partial search keeps the full scope hint and the freshest copy of a queued a
 it("partial search reports both outages even with no matches", async () => {
   vi.stubGlobal("fetch", async () => Response.json({}, { status: 502 }));
   try {
-    const rows = await records("org", "absent", vi.fn());
+    const rows = await records("org", "absent", vi.fn(), searchControls, []);
     expect(rows.map((x) => x.label)).toEqual(["Recent actions", "Receipts"]);
     expect(rows.every((x) => x.group === "Unavailable")).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search shows unavailable rules and keys when control data is missing", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ actions: [], receipts: [] }));
+  try {
+    const go = vi.fn();
+    const rows = await records("org", "no match", go, undefined, []);
+    expect(rows.map(({ group, label }) => [group, label])).toEqual([
+      ["Unavailable", "Rules"],
+      ["Unavailable", "Agents and keys"],
+    ]);
+    for (const row of rows) row.onSelect();
+    expect(go.mock.calls).toEqual([["/rules"], ["/agents"]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search names a missing approval queue and keeps available rules searchable", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ actions: [], receipts: [] }));
+  try {
+    const go = vi.fn();
+    const rows = await records("org", "cup", go, searchControls, undefined);
+    expect(rows.map(({ group }) => group)).toEqual(["Unavailable", "Rules"]);
+    const missing = rows.find((row) => row.group === "Unavailable");
+    expect(missing?.label).toBe("Approval queue");
+    missing?.onSelect();
+    expect(go).toHaveBeenCalledExactlyOnceWith("/requests");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search keeps a successful empty lookup distinct from unavailable lists", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ actions: [], receipts: [] }));
+  try {
+    expect(await records("org", "no match", vi.fn(), searchControls, [])).toEqual([]);
   } finally {
     vi.unstubAllGlobals();
   }

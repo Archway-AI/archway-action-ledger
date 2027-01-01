@@ -63,4 +63,4 @@ Agents and People compare the latest 100 actions with the latest 200 receipts. F
 
 Activity shows Done today only when every completed row has a matching success receipt dated today. Created is the request time. If refreshing stop switches fails, the summary and confirmations identify the last known state.
 
-Search shows which records were available. A connection or server failure in one source leaves the other groups searchable, with a link to open the missing section. Permission and sign-in errors still stop the lookup. The pause confirmation repeats the selected agent name and keeps its ID under For developers.
+Search shows which records were available. A connection or server failure in one source leaves the other groups searchable, with a link to open the missing section. When the approval queue or organization controls have not loaded or a refresh failed, identify the unavailable lists and omit their stale records. An empty queue that loaded successfully needs no warning. Permission and sign-in errors from the search requests still stop the lookup. The pause confirmation repeats the selected agent name and keeps its ID under For developers.

@@ -353,11 +353,8 @@ function OrganizationFrame(props: {
                 if (!q.trim()) return [...links("Recent", recent), ...shortcuts];
                 const current = controls.error ? undefined : controls.data;
                 const queue = requests.error ? undefined : requests.data?.actions;
-                return [
-                  ...links("Pages", PAGES),
-                  ...shortcuts,
-                  ...(await records(org.id, q, open, current, queue)),
-                ];
+                const results = await records(org.id, q, open, current, queue);
+                return [...links("Pages", PAGES), ...shortcuts, ...results];
               },
             },
           }
