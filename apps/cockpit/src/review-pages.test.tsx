@@ -4,7 +4,14 @@ import { expect, it, vi } from "vitest";
 import { ToastProvider } from "@archwayai/ui/ui";
 import { DECLINE_REASON_OPTIONS } from "@archwayai/ui/decision";
 import { ApiError, cockpitApi, type CockpitAction, type CockpitReceipt } from "./lib/api";
-import { Workspace, attention, date, queue, type Queue } from "./components/workspace";
+import {
+  Workspace,
+  useWorkspace,
+  attention,
+  date,
+  queue,
+  type Queue,
+} from "./components/workspace";
 import Requests from "./app/requests/page";
 import Agents from "./app/agents/page";
 import Stops from "./app/stops/page";
@@ -368,6 +375,71 @@ it("groups recent activity by actual status without assuming a date range", () =
   expect(html).not.toContain("Done today");
 });
 
+it("does not date a completion from creation or an unrelated receipt", () => {
+  const createdAt = new Date().toISOString();
+  const feed = { actions: [{ ...action, createdAt }], feedback: [] };
+  const success = { ...receipt, verb: "action.succeeded", createdAt };
+  for (const receipts of [
+    [],
+    [receipt],
+    [{ ...success, orgId: "elsewhere" }],
+    [{ ...success, payloadSha256: "other" }],
+    [{ ...success, createdAt: "" }],
+  ]) {
+    const result = show(Activity, "", empty, feed, null, receipts);
+    expect(result).toContain("Completed");
+    expect(result).toContain("Created");
+    expect(result).not.toContain("Done today");
+  }
+});
+
+it("requires every completion in the group to have a dated receipt", () => {
+  const createdAt = new Date().toISOString();
+  const html = show(
+    Activity,
+    "",
+    empty,
+    { actions: [action, { ...action, id: "unlinked", createdAt }], feedback: [] },
+    null,
+    [{ ...receipt, createdAt, verb: "action.succeeded" }],
+  );
+  expect(html).not.toContain("Done today");
+});
+
+it("labels the last known stop state when refresh fails", () => {
+  function LastStops({ paused }: { paused: boolean }) {
+    const current = useWorkspace();
+    const controls = current.controls;
+    if (!controls.data) throw new Error("Missing control fixture");
+    const activeSwitches = paused
+      ? [{ id: "one", scope: "org" as const, target: null, reason: "Review inventory" }]
+      : [];
+    return (
+      <Workspace.Provider
+        value={{
+          ...current,
+          controls: {
+            ...controls,
+            error: "Refresh failed",
+            data: { ...controls.data, activeSwitches },
+          },
+        }}
+      >
+        <Stops />
+      </Workspace.Provider>
+    );
+  }
+  const none = show(() => <LastStops paused={false} />, "", empty);
+  expect(none).toContain("No stops at last check.");
+  expect(none).not.toContain("No stops are on.");
+  const on = show(() => <LastStops paused />, "", { ...empty, actions: [action] });
+  expect(on).toContain("All agents were paused.");
+  expect(on).toContain("Stops at last check");
+  expect(on).toContain("Review inventory");
+  expect(on).not.toContain("All agents are paused.");
+  expect(show(Stops, "", empty)).toContain("No stops are on.");
+});
+
 it("lists observed agents without keys and offers a scoped pause", () => {
   const data = { ...empty, actions: [action] };
   expect(show(Agents, "", data)).toContain("Service desk");
@@ -563,13 +635,21 @@ it("shows connection guidance once under the receipt load heading", () => {
 });
 
 it("labels today's completions and links back from an external action", () => {
-  const recent = { ...action, id: "recent", createdAt: new Date().toISOString() };
+  const recent = { ...action, id: "recent" };
   const html = show(
     Activity,
     "action=order",
     empty,
     { actions: [recent], feedback: [] },
     { action, receipts: [] },
+    [
+      {
+        ...receipt,
+        actionId: recent.id,
+        verb: "action.succeeded",
+        createdAt: new Date().toISOString(),
+      },
+    ],
   );
   expect(html).toContain("Done today");
   expect(html).toContain("Back to activity");

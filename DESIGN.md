@@ -60,3 +60,5 @@ Activity filters Agents and People by the actor on linked events in the latest 2
 An expired request on a phone groups its status, summary and target above the history. Completed and failed receipts show the linked outcome summary when the organization, action, payload and completion state agree.
 
 Agents and People compare the latest 100 actions with the latest 200 receipts. Flag receipts linked to actions outside the list and scope empty searches to loaded actions. Failed actions show their date and time after one day. Receipt details identify result text from the request separately from the receipt check.
+
+Activity shows Done today only when every completed row has a matching success receipt dated today. Created is the request time. If refreshing stop switches fails, the summary and confirmations identify the last known state.

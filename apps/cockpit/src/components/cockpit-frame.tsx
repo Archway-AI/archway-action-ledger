@@ -431,6 +431,7 @@ function OrganizationFrame(props: {
               >
                 <TriangleAlert size={16} className="text-ds-foreground" />
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  {controls.error && "At last check · "}
                   {sw.scope === "org"
                     ? "All agents are paused."
                     : sw.scope === "agent" && sw.target

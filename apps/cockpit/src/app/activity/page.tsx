@@ -135,13 +135,21 @@ export default function ActivityPage() {
       return page.receipts;
     }, [org.id, feed.data, needReceipts]),
   );
-  const completed = new Map(
-    recent.data
-      ?.filter((r) => r.orgId === org.id && r.verb === "action.succeeded")
-      .map((r) => [r.actionId, r]),
-  );
   const action = pinned ?? (detail.data?.action.id === id ? detail.data.action : null);
   const receipt = detail.data?.receipts?.findLast((r) => r.actionId === id);
+  const history = recent.data ?? [];
+  const events = receipt ? [receipt, ...history] : history;
+  const completed = new Map(
+    events
+      .filter((r) => r.orgId === org.id && r.verb === "action.succeeded")
+      .map((r) => [r.actionId, r]),
+  );
+  const today = new Date().toDateString();
+  function doneToday(a: CockpitAction) {
+    const proof = completed.get(a.id);
+    if (!proof || proof.payloadSha256 !== a.payloadSha256) return false;
+    return new Date(proof.createdAt).toDateString() === today;
+  }
   const loading = !feed.data && !feed.error;
   const filtered = !!(q || agent || (loadedFilter ?? filter) !== "all");
   const involved = new Set(
@@ -305,7 +313,7 @@ export default function ActivityPage() {
                 <th style={{ width: "32%" }}>Work</th>
                 <th data-compact-hidden="">Store</th>
                 <th>State</th>
-                <th>Time</th>
+                <th>Created</th>
                 <th className="aui-table__actions">
                   <span className="sr-only">Actions</span>
                 </th>
@@ -343,12 +351,7 @@ export default function ActivityPage() {
               if (!items.length) return null;
               const preview = group === "Completed" && !expanded && items.length > 3;
               const heading =
-                group === "Completed" &&
-                items.every(
-                  (a) =>
-                    new Date(completed.get(a.id)?.createdAt ?? a.createdAt).toDateString() ===
-                    new Date().toDateString(),
-                )
+                group === "Completed" && items.every(doneToday)
                   ? "Done today"
                   : feed.data?.filter === "violations" && group === "Other outcomes"
                     ? "Alerts"
@@ -369,13 +372,7 @@ export default function ActivityPage() {
                   {(preview ? items.slice(0, 3) : items).map((a) => {
                     // The feed is newest first and capped across all actions.
                     const latest = feed.data?.feedback.find((entry) => entry.actionId === a.id);
-                    const rowReceipt =
-                      a.status === "succeeded"
-                        ? (completed.get(a.id) ??
-                          (a.id === receipt?.actionId && receipt.verb === "action.succeeded"
-                            ? receipt
-                            : undefined))
-                        : undefined;
+                    const rowReceipt = a.status === "succeeded" ? completed.get(a.id) : undefined;
                     const store =
                       typeof a.input["storeName"] === "string" ? a.input["storeName"] : null;
                     return (
@@ -406,6 +403,7 @@ export default function ActivityPage() {
                         <td data-phone="state">{activityState(a, true)}</td>
                         <td data-phone="value">
                           <time title={workspace.date(a.createdAt)} dateTime={a.createdAt}>
+                            <span className="compact">Created </span>
                             {activityTime(a)}
                           </time>
                         </td>

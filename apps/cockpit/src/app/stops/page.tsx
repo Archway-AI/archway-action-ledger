@@ -19,16 +19,21 @@ export default function StopsPage() {
   const [choice, setChoice] = useState<"all" | ControlsResponse["activeSwitches"][number]>();
   const leaveDialog = workspace.useGuard(!!(reason || agentReason));
   const keys = withOrgParam("/agents", org.id);
-  const targetName = (s: ControlsResponse["activeSwitches"][number]) =>
-    s.scope === "agent" && s.target
-      ? workspace.agentName(s.target, requests.data?.actions ?? [])
-      : s.target;
   const stops = controls.data?.activeSwitches;
   if (!stops || !controls.data) return null;
   const agents = workspace.knownAgents(controls.data, requests.data?.actions ?? []);
   const paused = (id: string) =>
     stops.some((s) => s.scope === "org" || (s.scope === "agent" && s.target === id));
   const display = (id: string) => workspace.agentName(id, requests.data?.actions ?? []);
+  function targetName(s: ControlsResponse["activeSwitches"][number]) {
+    if (s.scope === "org") return "All agents";
+    if (!s.target) return s.target;
+    return s.scope === "agent" ? display(s.target) : workspace.words(s.target);
+  }
+  const stale = Boolean(controls.error);
+  const allPaused = stale ? "Last check · All agents were paused." : "All agents are paused.";
+  const stopHeading = stale ? "Stops at last check" : "Active stops";
+  const warning = stale && <span role="alert">Stop status may have changed. </span>;
   const releasingAgent =
     choice && choice !== "all" && choice.scope === "agent" ? choice.target : null;
   const can = workspace.mayManage(org);
@@ -43,7 +48,9 @@ export default function StopsPage() {
         </p>
       )}
       {!stops.length && (
-        <UI.Badge tone="ok">No stops are on. Agents run as their rules allow.</UI.Badge>
+        <UI.Badge tone={stale ? "warn" : "ok"}>
+          {stale ? "No stops at last check." : "No stops are on. Agents run as their rules allow."}
+        </UI.Badge>
       )}
       {globalStop && (
         <div
@@ -52,11 +59,9 @@ export default function StopsPage() {
         >
           <TriangleAlert size={16} aria-hidden className="hidden md:block text-ds-warning" />
           <span className="flex-1 text-[0.8125rem] text-ds-muted">
-            <strong className="hidden md:inline text-sm text-ds-foreground">
-              All agents are paused.
-            </strong>
+            <strong className="hidden md:inline text-sm text-ds-foreground">{allPaused}</strong>
             <span className="block mb-2 md:hidden">
-              <UI.Badge tone="warn">All agents are paused.</UI.Badge>
+              <UI.Badge tone="warn">{allPaused}</UI.Badge>
             </span>{" "}
             “{globalStop.reason}”
           </span>
@@ -129,7 +134,7 @@ export default function StopsPage() {
             },
             {
               id: "state",
-              label: "State",
+              label: stale ? "Last known state" : "State",
               phone: "state",
               cell: (id) => (paused(id) ? <UI.Badge tone="warn">Paused</UI.Badge> : "-"),
             },
@@ -154,9 +159,9 @@ export default function StopsPage() {
       </div>
       {stops.length > 0 && (
         <>
-          <h2>Active stops</h2>
+          <h2>{stopHeading}</h2>
           <UI.DataTable
-            label="Active stops"
+            label={stopHeading}
             rows={stops}
             rowId={(s) => s.id}
             columns={[
@@ -164,15 +169,7 @@ export default function StopsPage() {
                 id: "scope",
                 label: "Paused",
                 width: "24%",
-                cell: (s) => (
-                  <span className="max-sm:font-medium">
-                    {s.scope === "org"
-                      ? "All agents"
-                      : s.scope === "action" && s.target
-                        ? workspace.words(s.target)
-                        : targetName(s)}
-                  </span>
-                ),
+                cell: (s) => <span className="max-sm:font-medium">{targetName(s)}</span>,
               },
               { id: "why", label: "Reason", cell: (s) => s.reason },
             ]}
@@ -220,10 +217,13 @@ export default function StopsPage() {
             }, "pause")
           }
         >
+          {warning}
           {!agents.includes(agent) && (
             <span role="alert">This agent is not in the loaded roster. </span>
           )}
-          {paused(agent) && <span role="alert">Already paused. </span>}
+          {paused(agent) && (
+            <span role="alert">{stale ? "Paused at last check. " : "Already paused. "}</span>
+          )}
           {orgLabel} · Only {agent} will be paused. {pauseEffect}
           <label className="field-label grid gap-1.5 mt-3 text-ds-foreground">
             Reason
@@ -281,6 +281,7 @@ export default function StopsPage() {
             )
           }
         >
+          {warning}
           {choice === "all"
             ? `${orgLabel}. Reason: ${reason}. ${pauseEffect}`
             : `${orgLabel}. ${choice.scope === "action" ? "Action " + choice.target + ". " : ""}Reason: ${choice.reason}. Other stops still apply.`}
