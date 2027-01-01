@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Lock, Loader, TriangleAlert } from "lucide-react";
+import { Lock, TriangleAlert } from "lucide-react";
 import { useWriteLock } from "../lib/use-write-lock";
 import { ApiError, cockpitApi, failure, type MeResponse } from "../lib/api";
 import * as workspace from "./workspace";
@@ -30,7 +30,6 @@ const PAGES = [
 
 const [APPROVALS, ACTIVITY, RECEIPTS, BRIEF, RULES, STOPS, AGENTS, GENERAL, EXPORT] = PAGES;
 
-/** The shared Archway menu around every page. Action Ledger signs people in itself, so Console is "none". */
 export function CockpitFrame({ children }: { readonly children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -292,6 +291,15 @@ function OrganizationFrame(props: {
     if (org && page.href === pathname)
       setRecent((pages) => [page, ...pages.filter((p) => p !== page)].slice(0, 5));
   }, [org?.id, page, pathname]);
+  if (!org && !userLabel) {
+    const loading = <p role="status">Loading account. Checking your Action Ledger session.</p>;
+    return (
+      <LonePage>
+        <h1 className="sr-only">{page.label}</h1>
+        {signedOut ? children : loading}
+      </LonePage>
+    );
+  }
   const link = (item: FrameNavItem): FrameNavItem => ({
     ...item,
     href: selection.withOrgParam(item.href, orgId),
@@ -456,15 +464,8 @@ function OrganizationFrame(props: {
               <OrganizationPage org={org}>{children}</OrganizationPage>
             </workspace.Workspace.Provider>
           </ToastProvider>
-        ) : userLabel || signedOut ? (
-          children
         ) : (
-          <EmptyState
-            role="status"
-            icon={<Loader />}
-            title="Loading account"
-            description="Checking your Action Ledger session."
-          />
+          children
         )}
       </div>
     </AppFrame>

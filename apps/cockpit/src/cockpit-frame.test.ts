@@ -262,12 +262,77 @@ it("organization search leaves single membership record searches and missing sco
   expect(searchFrame([]).find).toBeUndefined();
 });
 
-it("names the open page once while hiding navigation until account load", () => {
-  const html = firstPaint("/ledger");
-  expect([...html.matchAll(/<h1[^>]*>([^<]*)/g)].map((match) => match[1])).toEqual(["Receipts"]);
-  expect(html).toContain('data-nav="empty"');
-  expect(html).not.toContain('href="/ledger"');
+function expectNoWorkspace(html: string) {
+  expect(html).not.toContain('aria-label="Open menu"');
+  expect(html).not.toContain('aria-label="Account,');
+  expect(html).not.toContain('data-part="org"');
+  expect(html).not.toContain("Search Action Ledger");
+  expect(html).not.toContain("<nav");
+}
+
+it.each([
+  ["/ledger", "Receipts"],
+  ["/requests", "Approvals"],
+])(
+  "workspace entry names %s once without an empty phone menu while loading",
+  (pathname, heading) => {
+    const html = firstPaint(pathname);
+    expect([...html.matchAll(/<h1[^>]*>([^<]*)/g)].map((match) => match[1])).toEqual([heading]);
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Loading account");
+    expect(html).not.toContain('href="/ledger"');
+    expect(html).not.toContain("The page");
+    expectNoWorkspace(html);
+  },
+);
+
+function RecoveryFrame() {
+  const frame = CockpitFrame({ children: null });
+  return createElement(frame.type, { ...frame.props, signedOut: true }, "Recovery actions");
+}
+
+it("workspace entry shows recovery content without the navigation when signed out", () => {
+  place.pathname = "/requests";
+  const html = renderToStaticMarkup(createElement(RecoveryFrame));
+  expectNoWorkspace(html);
+  expect(html).toContain("Recovery actions");
+  expect(html).not.toContain("Loading account");
 });
+
+it.each([false, true])(
+  "workspace entry restores Account after verification, organization selected %s",
+  (selected) => {
+    place.pathname = "/requests";
+    place.query = selected ? "org=first" : "chooseOrg=1";
+    function FrameProbe() {
+      const frame = CockpitFrame({ children: null });
+      return createElement(
+        frame.type,
+        {
+          ...frame.props,
+          user: account.user,
+          userLabel: account.user.name,
+          orgs: memberships,
+          org: selected ? memberships[0] : undefined,
+          labels: membershipLabels(memberships),
+        },
+        selected ? "The page" : "Choose an organization",
+      );
+    }
+    const html = renderToStaticMarkup(createElement(FrameProbe));
+    expect(html).toContain('aria-label="Account, Sam"');
+    if (selected) {
+      expect(html).toContain("The page");
+      expect(html).toContain("north · Fieldwork");
+      expect(html).toContain('aria-label="Open menu"');
+      expect(html).toContain('href="/ledger?org=first"');
+    } else {
+      expect(html).toContain("Choose an organization");
+      expect(html).not.toContain('data-part="org"');
+      expect(html).not.toContain("Search Action Ledger");
+    }
+  },
+);
 
 it("does not show the same receipt number from a fallback membership", () => {
   const org = { id: "local", slug: "local", name: "Local", role: "owner" };
