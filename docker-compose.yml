@@ -1,31 +1,69 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
-      POSTGRES_USER: archway
-      POSTGRES_PASSWORD: archway_dev_password
-      POSTGRES_DB: archway_action_ledger
+      POSTGRES_USER: ${POSTGRES_USER:-archway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-archway_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-archway_action_ledger}
     ports:
-      - "127.0.0.1:54329:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-54329}:5432"
+    volumes:
+      - action_ledger_pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U archway -d archway_action_ledger"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -p 5432 -U ${POSTGRES_USER:-archway} -d ${POSTGRES_DB:-archway_action_ledger}",
+        ]
       interval: 2s
       timeout: 2s
       retries: 15
+
+  db-init:
+    image: postgres:18-alpine
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./packages/server/src/db/migrations:/migrations:ro
+      - ./scripts/setup-app-role.sql:/scripts/setup-app-role.sql:ro
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-archway}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-archway_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-archway_action_ledger}
+      APP_DB_ROLE: ${ACTION_LEDGER_APP_DB_ROLE:-al_app}
+      APP_DB_PASSWORD: ${ACTION_LEDGER_APP_DB_PASSWORD:-archway_app_dev_password}
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 <<'SQL'
+        BEGIN;
+        SELECT pg_advisory_xact_lock(hashtextextended('archway-action-ledger:schema-bootstrap', 0));
+        \i /migrations/0001_init.sql
+        \i /migrations/0002_hooks_and_feedback.sql
+        \i /migrations/0003_perf_indexes.sql
+        COMMIT;
+        SQL
+        psql -v ON_ERROR_STOP=1 -v app_role="$$APP_DB_ROLE" -f /scripts/setup-app-role.sql
 
   server:
     build:
       context: .
       dockerfile: packages/server/Dockerfile
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
     environment:
-      DATABASE_URL: postgres://archway:archway_dev_password@postgres:5432/archway_action_ledger
+      DATABASE_URL: postgres://${ACTION_LEDGER_APP_DB_ROLE:-al_app}:${ACTION_LEDGER_APP_DB_PASSWORD:-archway_app_dev_password}@postgres:5432/${POSTGRES_DB:-archway_action_ledger}
       ACTION_LEDGER_AUTH_SECRET: ${ACTION_LEDGER_AUTH_SECRET:-dev-only-change-me-at-least-32-chars-secret}
       ACTION_LEDGER_WARRANT_SECRET: ${ACTION_LEDGER_WARRANT_SECRET:-dev-only-change-me-at-least-32-chars-warrant}
       ACTION_LEDGER_SUBJECT_PEPPER: ${ACTION_LEDGER_SUBJECT_PEPPER:-}
-      ACTION_LEDGER_SKIP_MIGRATIONS: ${ACTION_LEDGER_SKIP_MIGRATIONS:-}
+      ACTION_LEDGER_SKIP_MIGRATIONS: ${ACTION_LEDGER_SKIP_MIGRATIONS:-1}
       ACTION_LEDGER_ORIGIN: ${ACTION_LEDGER_ORIGIN:-http://localhost:4100}
       COCKPIT_ORIGIN: ${COCKPIT_ORIGIN:-http://localhost:4101}
       SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
@@ -41,3 +79,6 @@ services:
       PORT: "4100"
     ports:
       - "127.0.0.1:4100:4100"
+
+volumes:
+  action_ledger_pgdata:

@@ -29,6 +29,16 @@ flowchart LR
   Exec -->|"4. Consume and seal"| Receipt["Tamper-Evident Hash-Chained Receipt"]
 ```
 
+## Approval couriers
+
+Human approvals use one of two supported surfaces today.
+
+| Surface                                                         | Status                        | How it works                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action Ledger Cockpit UI (`apps/cockpit`, `/requests`)          | Supported today               | Cookie-authenticated human review with `Origin` and `Content-Type: application/json` CSRF checks. Always available with no external chat integration.                                                                                           |
+| Slack interactive messages (Model D, `POST /v1/webhooks/slack`) | Supported today               | Signed verdict courier using raw-body HMAC-SHA256 verification, a 300-second replay window, workspace/channel/message binding, and the `al_members.slack_user_id` allowlist. Slack conveys human verdicts and does not hold approval authority. |
+| Microsoft Teams, SMS, and email couriers                        | Roadmap (not yet implemented) | Planned for future releases. Teams that need notifications in another channel today can subscribe to `GET /v1/orgs/:orgId/events` or poll `GET /v1/orgs/:orgId/actions` and link reviewers to `approvalUrl` in Cockpit.                         |
+
 ## Quickstart
 
 ### Local demo
@@ -45,7 +55,7 @@ Start Cockpit in another terminal.
 pnpm --filter @archwayai/action-ledger-cockpit dev
 ```
 
-Sign in at `http://localhost:4101/sign-in` with `demo@archway.test` and `demo-password-1234`, or boot Postgres and the API server with Docker Compose.
+Sign in at `http://localhost:4101/sign-in` with `demo@archway.test` and `demo-password-1234`, or boot Postgres 18 and the API server with Docker Compose. The Compose `db-init` step applies migrations as the owner role and bootstraps the least-privilege `al_app` (`NOSUPERUSER NOBYPASSRLS`) role for `server`.
 
 ```bash
 ACTION_LEDGER_BOOTSTRAP_ORG=acme \
