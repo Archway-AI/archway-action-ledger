@@ -5,25 +5,43 @@ export interface OrgSummary {
   readonly role: string;
 }
 
+export function membershipLabels(orgs: readonly OrgSummary[]) {
+  const key = (org: OrgSummary) => (org.name.trim() || org.slug).replace(/\s+/g, " ").toLowerCase();
+  const counts = new Map<string, number>();
+  for (const org of orgs) {
+    const name = key(org);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+
+  return (org: OrgSummary) => {
+    const name = org.name.trim();
+    if (!name || name === org.slug) return { title: org.slug, option: org.slug };
+    if (counts.get(key(org)) === 1) return { title: name, option: name + " · " + org.slug };
+    const label = org.slug + " · " + name;
+    return { title: label, option: label };
+  };
+}
+
 export const ORG_STORAGE_KEY = "al_selected_org_id";
 export const ORG_CHANGE_EVENT = "al:org-change";
 
 export function resolveSelectedOrgId(
   orgs: readonly OrgSummary[],
-  opts: { readonly queryOrg?: string | null; readonly storedOrg?: string | null } = {},
+  opts: {
+    readonly choose?: boolean;
+    readonly queryOrg?: string | null;
+    readonly storedOrg?: string | null;
+  } = {},
 ): string | null {
-  if (orgs.length === 0) return null;
+  if (opts.choose) return null;
   const query = opts.queryOrg?.trim() || null;
-  if (query) {
-    const byQuery = orgs.find((o) => o.id === query || o.slug === query);
-    if (byQuery) return byQuery.id;
-  }
-  const stored = opts.storedOrg?.trim() || null;
-  if (stored) {
-    const byStored = orgs.find((o) => o.id === stored);
-    if (byStored) return byStored.id;
-  }
-  return orgs[0]?.id ?? null;
+  return (
+    orgs.find((o) => o.id === query)?.id ??
+    orgs.find((o) => o.slug === query)?.id ??
+    orgs.find((o) => o.id === opts.storedOrg?.trim())?.id ??
+    orgs[0]?.id ??
+    null
+  );
 }
 
 export function withOrgParam(href: string, orgId: string | null): string {
@@ -35,13 +53,17 @@ export function withOrgParam(href: string, orgId: string | null): string {
   const path = qIdx >= 0 ? base.slice(0, qIdx) : base;
   const params = new URLSearchParams(qIdx >= 0 ? base.slice(qIdx + 1) : "");
   params.set("org", orgId);
-  const qs = params.toString();
-  return `${path}${qs ? `?${qs}` : ""}${hash}`;
+  return `${path}?${params}${hash}`;
 }
 
-export function readUrlOrgParam(): string | null {
-  if (typeof window === "undefined") return null;
-  return new URLSearchParams(window.location.search).get("org") || null;
+// Never relay Console IDs or arbitrary return paths to another account.
+export function entryPaths(params: URLSearchParams, path = "/sign-in") {
+  const activity =
+    path === "/activity" || (path === "/sign-in" && params.get("chooseOrg") === "activity");
+  const page = activity ? "/activity" : "/requests";
+  const marker = activity ? "?chooseOrg=activity" : "?chooseOrg=1";
+  const choice = params.has("org_id") || params.has("chooseOrg") ? marker : "";
+  return { page, choice, signInHref: "/sign-in" + (activity ? marker : choice) };
 }
 
 export function readStoredOrgId(): string | null {

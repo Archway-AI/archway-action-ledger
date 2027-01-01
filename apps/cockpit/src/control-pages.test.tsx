@@ -5,7 +5,8 @@ import Stops from "./app/stops/page";
 import Rules from "./app/rules/page";
 import { Workspace } from "./components/workspace";
 import type { ControlsResponse } from "./lib/api";
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+let query = "";
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query) }));
 const controls: ControlsResponse = {
   policy: {
     version: 3,
@@ -32,11 +33,13 @@ const controls: ControlsResponse = {
     },
   ],
 };
-function show(Page: typeof Agents, role = "owner", data = controls) {
+function show(Page: typeof Agents, role = "owner", data = controls, search = "") {
+  query = search;
   const resource = { issue: undefined, error: "", refresh: async () => {} };
   return renderToStaticMarkup(
     <Workspace.Provider
       value={{
+        orgLabel: "test · Test",
         org: { id: "org", name: "Test", slug: "test", role },
         controls: { ...resource, data },
         requests: { ...resource, data: undefined },
@@ -46,6 +49,33 @@ function show(Page: typeof Agents, role = "owner", data = controls) {
     </Workspace.Provider>,
   );
 }
+it.each(["owner", "admin", "approver", "viewer"])(
+  "scopes empty key guidance to the selected agent and the %s role",
+  (role) => {
+    const canManage = role === "owner" || role === "admin";
+    const empty = show(Agents, role, { ...controls, apiKeys: [] });
+    expect(empty).toContain("No keys yet.");
+    expect(empty.includes("Create a key to connect an agent.")).toBe(canManage);
+    expect(empty.includes("Create key")).toBe(canManage);
+    expect(empty).not.toContain("after you create a key");
+
+    const filtered = show(Agents, role, controls, "agent=desk");
+    expect(filtered).toContain("No keys for this agent.");
+    expect(filtered).toContain("Show all agents");
+    expect(filtered).not.toContain("No keys yet.");
+    expect(filtered).not.toContain("Catalog reader");
+    expect(filtered).not.toMatch(/create a key/i);
+    expect(filtered.includes("Create key")).toBe(canManage);
+
+    const matched = show(Agents, role, controls, "agent=stock");
+    expect(matched).toContain("Catalog reader");
+    expect(matched).not.toContain("No keys");
+    expect(matched.includes("Revoke")).toBe(canManage);
+  },
+);
+it("names the selected membership in the key access warning", () => {
+  expect(show(Agents)).toContain("test · Test");
+});
 it("keeps the complete rule alongside its two limits and exception", () => {
   const html = show(Rules);
   expect(html).toContain("120 in the smallest unit each");

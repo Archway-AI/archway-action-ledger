@@ -14,6 +14,12 @@ body {
   --font-instrument-sans: "Instrument Sans Variable";
   --font-geist-mono: "Geist Mono Variable";
 }
+/* Keep the complete destination readable before switching organizations. */
+.aui-frame-account .aui-frame-menu__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .stack {
   display: grid;
   gap: 1rem;
@@ -186,6 +192,7 @@ textarea[aria-invalid="true"] {
   :is(
       table[aria-label="Alerts"],
       table[aria-label="Unknown results"],
+      table[aria-label="Current rules"],
       table[aria-label="Other outcomes"]
     )
     tr:has([data-phone="secondary"])
@@ -375,11 +382,21 @@ textarea[aria-invalid="true"] {
 }
 @media (width < 48rem) {
   [data-slot="data-table"]:has(
-    table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+    table:is(
+      [aria-label="Known agents"],
+      [aria-label="API keys"],
+      [aria-label="Active stops"],
+      [aria-label="Stops at last check"]
+    )
   ) {
     border: 0;
   }
-  .aui-table:is([aria-label="Known agents"], [aria-label="API keys"], [aria-label="Active stops"])
+  .aui-table:is(
+      [aria-label="Known agents"],
+      [aria-label="API keys"],
+      [aria-label="Active stops"],
+      [aria-label="Stops at last check"]
+    )
     tbody
     tr {
     padding-inline: 0;

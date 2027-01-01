@@ -1,5 +1,7 @@
 "use client";
 import * as UI from "@archwayai/ui/ui";
+import Link from "next/link";
+import { withOrgParam } from "../../lib/org-selection";
 import { TableName } from "../../components/table-name";
 import { Panel, usePhoneLayout } from "../../components/panel";
 import { useState, type ReactNode } from "react";
@@ -7,7 +9,7 @@ import { PageActions } from "@archwayai/ui/frame";
 import { cockpitApi, type ControlsResponse } from "../../lib/api";
 import * as workspace from "../../components/workspace";
 export default function AgentsPage() {
-  const { org, controls, requests } = workspace.useWorkspace();
+  const { org, orgLabel, controls, requests } = workspace.useWorkspace();
   const display = (id: string) => workspace.agentName(id, requests.data?.actions ?? []);
   const { run, busy, error, message, setError } = workspace.useMutation();
   const [agent, filter] = workspace.useParam("agent");
@@ -51,9 +53,7 @@ export default function AgentsPage() {
           </UI.Button>
         </PageActions>
       ) : (
-        <p className="text-[0.8125rem] text-ds-dim">
-          Only owners and administrators can manage keys.
-        </p>
+        <p className="text-[0.8125rem] text-ds-dim">Only owners and admins can manage keys.</p>
       )}
       <workspace.Success message={message} />
       {agent && (
@@ -67,6 +67,16 @@ export default function AgentsPage() {
         label="Known agents"
         rows={agents}
         rowId={(a) => a}
+        rowActions={(agentId) => (
+          <Link
+            className="inline-flex min-h-8 items-center underline"
+            aria-label={"Recent work by " + display(agentId)}
+            href={withOrgParam("/activity?agent=" + encodeURIComponent(agentId), org.id)}
+            prefetch={false}
+          >
+            Recent work
+          </Link>
+        )}
         columns={[
           {
             id: "agent",
@@ -92,7 +102,7 @@ export default function AgentsPage() {
       />
       <h2>API keys</h2>
       <p className="text-sm text-ds-muted">
-        Live and development keys can access {org.name} and ask for approval. Keys cannot approve
+        Live and development keys can access {orgLabel} and ask for approval. Keys cannot approve
         requests.
       </p>
       {!rows.length ? (
@@ -108,7 +118,8 @@ export default function AgentsPage() {
             <tbody>
               <tr className="border-t border-ds-line">
                 <td className="px-4 py-3" colSpan={3}>
-                  No keys yet. Create a key to connect an agent.
+                  {agent ? "No keys for this agent." : "No keys yet."}
+                  {can && !agent && " Create a key to connect an agent."}
                 </td>
               </tr>
             </tbody>
@@ -161,7 +172,7 @@ export default function AgentsPage() {
         />
       )}
       <UI.Disclosure summary="For developers">
-        {!rows.length && <p>Key prefixes and agent IDs appear here after you create a key.</p>}
+        {!rows.length && <p>Key prefixes and agent IDs appear here when available.</p>}
         {rows.map((k) => (
           <p key={k.id}>
             {k.name} · {k.agentId} · <code>{k.prefix}</code>
@@ -217,7 +228,7 @@ export default function AgentsPage() {
             <div className="text-sm text-ds-muted">
               <p>Acts as {id.trim() || "default-agent"}</p>
               <p>
-                Both keys grant access to {org.name}. The key is shown once. Copy it when it
+                Both keys grant access to {orgLabel}. The key is shown once. Copy it when it
                 appears.
               </p>
             </div>

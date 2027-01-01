@@ -41,6 +41,7 @@ async function open(t, scenario) {
       amountCents: 5200,
       currency: "USD",
     });
+  let signedIn = scenario?.endpoint !== "social" && scenario?.endpoint !== "email";
   let savedFeedback;
   const counts = { keys: [], releases: [], stops: [], writes: 0, reads: 0, signOut: 0 };
   await page.route("**/*", async (route) => {
@@ -66,6 +67,7 @@ async function open(t, scenario) {
       if (scenario.status === "offline") return route.abort();
       return send({ message: scenario.message }, scenario.status);
     }
+    if (key === "me" && !signedIn) return send({}, 401);
     if (key === "me")
       return send({
         user: {
@@ -78,8 +80,11 @@ async function open(t, scenario) {
             id: "org",
             role: scenario === "viewer" ? "viewer" : "admin",
             name: "Team",
-            slug: "team",
+            slug: scenario === "same-name" ? "north" : "team",
           },
+          ...(scenario === "same-name"
+            ? [{ id: "other", role: "admin", name: "Team", slug: "south" }]
+            : []),
         ],
       });
     if (key === "api-keys") {
@@ -121,7 +126,15 @@ async function open(t, scenario) {
           version: 1,
           rules:
             scenario === "limits"
-              ? [{ action: "refund", mode: "auto", maxAmountCents: 1005, dailyCapCents: 2001 }]
+              ? [
+                  {
+                    action: "refund",
+                    description: "Chipped items",
+                    mode: "auto",
+                    maxAmountCents: 1005,
+                    dailyCapCents: 2001,
+                  },
+                ]
               : [],
         },
       });
@@ -129,9 +142,13 @@ async function open(t, scenario) {
       counts.signOut++;
       if (scenario === "disconnect" && counts.signOut === 1) return route.abort();
       if (scenario === "retry" && counts.signOut === 1) return send({}, 403);
+      signedIn = false;
       return send({ success: true });
     }
-    if (key === "email") return send({ user: { id: "self" } });
+    if (key === "email") {
+      signedIn = true;
+      return send({ user: { id: "self" } });
+    }
     if (key === "kill-switches") {
       counts.stops.push(route.request().postDataJSON());
       return send({ id: "stop" }, 201);
@@ -541,14 +558,19 @@ test("Escape in search leaves the request open", async (t) => {
   assert.ok(await button("Approve refund").isVisible());
 });
 
-test("Rules show currency-free limits in minor units", async (t) => {
+test("Rules keep descriptions and currency-free limits visible on desktop and phone", async (t) => {
   const { page } = await open(t, "limits");
   await page.goto(base + "/rules");
-  await page
-    .getByText(
-      /1005 in the smallest unit each · 2001 daily for the whole organization, currency not set/,
-    )
-    .waitFor();
+  const rules = page.getByRole("table", { name: "Current rules" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await rules.getByText(/Chipped items/).waitFor();
+    await rules
+      .getByText(
+        /1005 in the smallest unit each · 2001 daily for the whole organization, currency not set/,
+      )
+      .waitFor();
+  }
 });
 
 for (const [path, endpoint] of Object.entries({
@@ -613,6 +635,19 @@ test("desktop receipt details keep the five table headings and a single action r
     .locator(".aui-side-panel__footer button")
     .evaluateAll((nodes) => nodes.map((n) => n.offsetTop));
   assert.equal(new Set(tops).size, 1);
+});
+
+test("key access and pause confirmation distinguish two memberships named Team", async (t) => {
+  const { page, button } = await open(t, "same-name");
+  await page.goto(base + "/agents?org=org&new=1");
+  await page.getByText(/Both keys grant access to north · Team/).waitFor();
+  await page.goto(base + "/stops?org=org");
+  await page.locator("main input").fill("Review returns");
+  await button("Pause all agents").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /north · Team\. Reason: Review returns/);
+  assert.doesNotMatch(await dialog.innerText(), /south/);
 });
 
 test("pause confirmation repeats what stops and what may finish", async (t) => {
@@ -768,6 +803,7 @@ test("a failed receipt page keeps its count and retry", async (t) => {
 test("Google redirect disables email submission", async (t) => {
   const { page, button } = await open(t, { endpoint: "social", status: "slow", hits: 0 });
   await page.goto(base + "/sign-in");
+  await button("Sign in").waitFor();
   if (!(await button("Continue with Google").count())) return t.skip("Google sign-in disabled");
   await button("Continue with Google").click();
   await button("Redirecting to Google...").waitFor();
@@ -1024,7 +1060,7 @@ test("activity loading keeps the column labels while feedback is pending", async
       "Work",
       "Store",
       "State",
-      "Time",
+      "Created",
     ]);
   } finally {
     resume();
@@ -1429,7 +1465,7 @@ test("People explains decisions outside the loaded actions", async (t) => {
   await page.goto(base + "/activity");
   await button("Open Recent refund 0").waitFor();
   await page.getByText("People", { exact: true }).filter({ visible: true }).first().click();
-  await page.getByText("Clear search", { exact: true }).first().waitFor();
+  await page.getByText("Clear search and filters", { exact: true }).first().waitFor();
   const text = await page.locator("main").innerText();
   assert.doesNotMatch(text, /No matching activity|100 actions that match/);
   assert.match(text, /human activity .*actions outside this list/i);
