@@ -53,9 +53,7 @@ export default function AgentsPage() {
           </UI.Button>
         </PageActions>
       ) : (
-        <p className="text-[0.8125rem] text-ds-dim">
-          Only owners and administrators can manage keys.
-        </p>
+        <p className="text-[0.8125rem] text-ds-dim">Only owners and admins can manage keys.</p>
       )}
       <workspace.Success message={message} />
       {agent && (
@@ -120,7 +118,8 @@ export default function AgentsPage() {
             <tbody>
               <tr className="border-t border-ds-line">
                 <td className="px-4 py-3" colSpan={3}>
-                  No keys yet. Create a key to connect an agent.
+                  {agent ? "No keys for this agent." : "No keys yet."}
+                  {can && !agent && " Create a key to connect an agent."}
                 </td>
               </tr>
             </tbody>
@@ -173,7 +172,7 @@ export default function AgentsPage() {
         />
       )}
       <UI.Disclosure summary="For developers">
-        {!rows.length && <p>Key prefixes and agent IDs appear here after you create a key.</p>}
+        {!rows.length && <p>Key prefixes and agent IDs appear here when available.</p>}
         {rows.map((k) => (
           <p key={k.id}>
             {k.name} · {k.agentId} · <code>{k.prefix}</code>
