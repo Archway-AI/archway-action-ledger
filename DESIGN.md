@@ -62,3 +62,5 @@ An expired request on a phone groups its status, summary and target above the hi
 Agents and People compare the latest 100 actions with the latest 200 receipts. Flag receipts linked to actions outside the list and scope empty searches to loaded actions. Failed actions show their date and time after one day. Receipt details identify result text from the request separately from the receipt check.
 
 Activity shows Done today only when every completed row has a matching success receipt dated today. Created is the request time. If refreshing stop switches fails, the summary and confirmations identify the last known state.
+
+Search shows which records were available. A connection or server failure in one source leaves the other groups searchable, with a link to open the missing section. Permission and sign-in errors still stop the lookup. The pause confirmation repeats the selected agent name and keeps its ID under For developers.

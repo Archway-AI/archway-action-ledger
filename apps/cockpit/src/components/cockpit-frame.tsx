@@ -331,31 +331,32 @@ function OrganizationFrame(props: {
                   return otherOrgs;
                 const open = (href: string) =>
                   workspace.requestLeave(() => router.push(selection.withOrgParam(href, org.id)));
-                const result = (group: string, p: { href: string; label: string }) => ({
-                  group,
-                  id: p.href + p.label,
-                  label: p.label,
-                  onSelect: () => open(p.href),
-                });
+                const links = (group: string, items: readonly { href: string; label: string }[]) =>
+                  items
+                    .filter((p) => workspace.matches(q, p.label))
+                    .map(({ href, label }) => ({
+                      group,
+                      id: href + label,
+                      label,
+                      onSelect: () => open(href),
+                    }));
                 const tasks = [
                   { href: "/requests", label: "Review approvals" },
                   { href: "/ledger", label: "Check receipts" },
-                  ...(workspace.mayManage(org)
-                    ? [
-                        { href: "/stops", label: "Pause all agents" },
-                        { href: "/agents?new=1", label: "Create key" },
-                      ]
-                    : []),
-                ]
-                  .filter((p) => workspace.matches(q, p.label))
-                  .map((p) => result("Do", p));
-                if (!q.trim()) return [...recent.map((p) => result("Recent", p)), ...tasks];
+                ];
+                if (workspace.mayManage(org))
+                  tasks.push(
+                    { href: "/stops", label: "Pause all agents" },
+                    { href: "/agents?new=1", label: "Create key" },
+                  );
+                const shortcuts = links("Do", tasks);
+                if (!q.trim()) return [...links("Recent", recent), ...shortcuts];
+                const current = controls.error ? undefined : controls.data;
+                const queue = requests.error ? undefined : requests.data?.actions;
                 return [
-                  ...PAGES.filter((p) => workspace.matches(q, p.label)).map((p) =>
-                    result("Pages", p),
-                  ),
-                  ...tasks,
-                  ...(await records(org.id, q, open, controls.data, requests.data?.actions)),
+                  ...links("Pages", PAGES),
+                  ...shortcuts,
+                  ...(await records(org.id, q, open, current, queue)),
                 ];
               },
             },

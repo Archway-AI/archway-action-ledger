@@ -15,6 +15,8 @@ import {
 import Requests from "./app/requests/page";
 import Agents from "./app/agents/page";
 import Stops from "./app/stops/page";
+import { records } from "./components/search";
+import * as workspace from "./components/workspace";
 import Activity from "./app/activity/page";
 import Ledger from "./app/ledger/page";
 import Brief from "./app/brief/page";
@@ -787,4 +789,130 @@ it("only adds the matching completion summary to a receipt", () => {
     "Refund received",
   );
   expect(result("action.failed")).not.toContain("Refund received");
+});
+
+it("partial search keeps recent actions and reports unavailable receipts", async () => {
+  const go = vi.fn();
+  const read = vi.fn(async (url: string) => {
+    if (url.includes("/receipts?")) throw Error("offline");
+    return Response.json({ actions: [action] });
+  });
+  vi.stubGlobal("fetch", read);
+  try {
+    const rows = await records("org", "cup", go);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(rows.find((x) => x.group === "Actions")?.hint).toBe("Latest 100");
+    const unavailable = rows.find((x) => x.group === "Unavailable");
+    expect(unavailable?.label).toBe("Receipts");
+    unavailable?.onSelect();
+    expect(go).toHaveBeenCalledExactlyOnceWith("/ledger");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search keeps matching receipts, local rules and the loaded queue after a server failure", async () => {
+  const go = vi.fn();
+  const calls: string[] = [];
+  const controls = {
+    policy: { version: 1, rules: [{ action: "cup.ship", mode: "require_approval" as const }] },
+    activeSwitches: [],
+    apiKeys: [],
+  };
+  vi.stubGlobal("fetch", async (url: string) => {
+    const u = new URL(url, "https://example.org");
+    calls.push(u.pathname + u.search);
+    return u.pathname.endsWith("/actions")
+      ? Response.json({ message: "temporary" }, { status: 503 })
+      : Response.json({ receipts: [receipt] });
+  });
+  try {
+    const rows = await records("org", "cup", go, controls, [
+      { ...action, status: "pending_approval" },
+    ]);
+    expect(calls.sort()).toEqual([
+      "/v1/orgs/org/actions?limit=100",
+      "/v1/orgs/org/receipts?limit=200",
+    ]);
+    expect(rows.map((x) => x.group).sort()).toEqual([
+      "Actions",
+      "Receipts",
+      "Rules",
+      "Unavailable",
+    ]);
+    expect(rows.find((x) => x.group === "Actions")?.hint).toBe("Loaded queue");
+    const missing = rows.find((x) => x.group === "Unavailable");
+    expect(missing?.label).toBe("Recent actions");
+    missing?.onSelect();
+    expect(go).toHaveBeenCalledExactlyOnceWith("/requests");
+    rows.find((x) => x.group === "Receipts")?.onSelect();
+    expect(go).toHaveBeenLastCalledWith("/ledger?receipt=1");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search keeps the full scope hint and the freshest copy of a queued action", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ actions: [action], receipts: [] }));
+  try {
+    const rows = await records("org", "cup", vi.fn(), undefined, [
+      { ...action, summary: "Former cup" },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.hint).toBe("Queue + latest 100");
+    expect(rows[0]?.label).toBe(action.summary);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("partial search reports both outages even with no matches", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({}, { status: 502 }));
+  try {
+    const rows = await records("org", "absent", vi.fn());
+    expect(rows.map((x) => x.label)).toEqual(["Recent actions", "Receipts"]);
+    expect(rows.every((x) => x.group === "Unavailable")).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([401, 403, 404])("partial search still stops on an HTTP %i response", async (status) => {
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("/actions?")
+      ? Response.json({ actions: [action] })
+      : Response.json({}, { status }),
+  );
+  try {
+    await expect(records("org", "cup", vi.fn(), undefined, [action])).rejects.toMatchObject({
+      status,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("pause identity uses one display name in the heading and explanation and keeps the exact target", () => {
+  const confirm = vi
+    .spyOn(workspace, "Confirm")
+    .mockImplementation(({ title, children, details }) => (
+      <aside>
+        <h2>{title}</h2>
+        {children}
+        {details}
+      </aside>
+    ));
+  try {
+    const markup = show(Stops, "pause=desk", { ...empty, actions: [action] });
+    expect(markup).toContain("Pause Service desk?");
+    expect(markup).toContain("Only Service desk will be paused.");
+    expect(markup).toContain("For developers");
+    expect(markup).toContain("<code>desk</code>");
+    const other = { ...action, agentId: "second" };
+    const ambiguous = show(Stops, "pause=desk", { ...empty, actions: [action, other] });
+    expect(ambiguous).toContain("Pause Service desk · desk?");
+    expect(ambiguous).toContain("Only Service desk · desk will be paused.");
+  } finally {
+    confirm.mockRestore();
+  }
 });
