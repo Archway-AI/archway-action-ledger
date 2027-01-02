@@ -4,7 +4,7 @@
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
-  "postCreateCommand": "(corepack enable || sudo corepack enable) && pnpm install --frozen-lockfile",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
   "forwardPorts": [4111, 4100, 4110],
   "portsAttributes": {
     "4111": {
