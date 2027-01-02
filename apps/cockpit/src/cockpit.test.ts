@@ -731,6 +731,18 @@ describe("Runtime upstream server proxy", () => {
       expect(sentHeaders.get("cookie")).toBe("sess=abc");
       expect(sentHeaders.get("host")).toBeNull();
 
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      const postReq = new Request("http://localhost:4111/v1/actions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "test" }),
+      });
+      const postRes = await handleActionLedgerRequest(postReq);
+      expect(postRes.status).toBe(200);
+      const [, postInit] = fetchSpy.mock.calls[1]!;
+      expect((postInit as RequestInit & { duplex?: string })?.duplex).toBe("half");
+      expect(postInit?.body).toBe(postReq.body);
+
       fetchSpy.mockRejectedValueOnce(new TypeError("connect ECONNREFUSED"));
       const downRes = await handleActionLedgerRequest(new Request("http://localhost:4111/health"));
       expect(downRes.status).toBe(503);

@@ -130,13 +130,14 @@ async function proxyRequest(req: Request, origin: string): Promise<Response> {
     return errRes(503, "upstream_server_invalid", "Upstream origin mismatch.", false);
   }
   const method = req.method.toUpperCase();
-  const init: RequestInit = {
+  const stream = method !== "GET" && method !== "HEAD" && req.body;
+  const init: RequestInit & { duplex?: "half" } = {
     method,
     headers: copyHeaders(req.headers, REQ_DROP),
     redirect: "manual",
     signal: req.signal,
+    ...(stream ? { body: req.body, duplex: "half" } : {}),
   };
-  if (method !== "GET" && method !== "HEAD" && req.body) init.body = await req.arrayBuffer();
   let up: Response;
   try {
     up = await fetch(target.toString(), init);
