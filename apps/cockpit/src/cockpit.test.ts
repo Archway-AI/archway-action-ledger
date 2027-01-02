@@ -657,3 +657,108 @@ describe("Policy alerts", () => {
     ).toContain(expected);
   });
 });
+
+describe("Runtime upstream server proxy", () => {
+  it("validates ACTION_LEDGER_SERVER_URL strictly as an http(s) origin", async () => {
+    const { resolveUpstreamServerUrl } = await import("./lib/server-runtime");
+    expect(resolveUpstreamServerUrl({})).toEqual({ configured: false });
+    expect(resolveUpstreamServerUrl({ ACTION_LEDGER_SERVER_URL: "  " })).toEqual({
+      configured: false,
+    });
+    expect(resolveUpstreamServerUrl({ ACTION_LEDGER_SERVER_URL: "http://server:4100" })).toEqual({
+      configured: true,
+      ok: true,
+      origin: "http://server:4100",
+    });
+    expect(
+      resolveUpstreamServerUrl({ ACTION_LEDGER_SERVER_URL: "https://api.example.com/" }),
+    ).toEqual({
+      configured: true,
+      ok: true,
+      origin: "https://api.example.com",
+    });
+    for (const bad of [
+      "ftp://server:4100",
+      "http://user:pass@server:4100",
+      "http://server:4100/v1",
+      "http://server:4100?a=1",
+      "http://server:4100#frag",
+      "not-a-url",
+    ]) {
+      expect(resolveUpstreamServerUrl({ ACTION_LEDGER_SERVER_URL: bad }), bad).toEqual({
+        configured: true,
+        ok: false,
+      });
+    }
+  });
+
+  it("proxies requests to ACTION_LEDGER_SERVER_URL and preserves Set-Cookie headers", async () => {
+    const { handleActionLedgerRequest } = await import("./lib/server-runtime");
+    const prevUrl = process.env["ACTION_LEDGER_SERVER_URL"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      process.env["ACTION_LEDGER_SERVER_URL"] = "http://server:4100";
+      const upstreamHeaders = new Headers({
+        "content-type": "application/json",
+        connection: "keep-alive",
+      });
+      upstreamHeaders.append("set-cookie", "a=1; Path=/; HttpOnly");
+      upstreamHeaders.append("set-cookie", "b=2; Path=/; SameSite=Lax");
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, service: "action-ledger" }), {
+          status: 200,
+          headers: upstreamHeaders,
+        }),
+      );
+
+      const res = await handleActionLedgerRequest(
+        new Request("http://localhost:4111/health?check=1", {
+          headers: { cookie: "sess=abc", host: "localhost:4111" },
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, service: "action-ledger" });
+      expect(res.headers.get("connection")).toBeNull();
+      expect(res.headers.getSetCookie()).toEqual([
+        "a=1; Path=/; HttpOnly",
+        "b=2; Path=/; SameSite=Lax",
+      ]);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(calledUrl).toBe("http://server:4100/health?check=1");
+      const sentHeaders = calledInit?.headers as Headers;
+      expect(sentHeaders.get("cookie")).toBe("sess=abc");
+      expect(sentHeaders.get("host")).toBeNull();
+
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      const postReq = new Request("http://localhost:4111/v1/actions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "test" }),
+      });
+      const postRes = await handleActionLedgerRequest(postReq);
+      expect(postRes.status).toBe(200);
+      const [, postInit] = fetchSpy.mock.calls[1]!;
+      expect((postInit as RequestInit & { duplex?: string })?.duplex).toBe("half");
+      expect(postInit?.body).toBe(postReq.body);
+
+      fetchSpy.mockRejectedValueOnce(new TypeError("connect ECONNREFUSED"));
+      const downRes = await handleActionLedgerRequest(new Request("http://localhost:4111/health"));
+      expect(downRes.status).toBe(503);
+      expect(downRes.headers.get("cache-control")).toBe("no-store");
+      expect(((await downRes.json()) as { code: string }).code).toBe("upstream_server_unreachable");
+
+      process.env["ACTION_LEDGER_SERVER_URL"] = "http://user:pass@server:4100";
+      const invalidRes = await handleActionLedgerRequest(
+        new Request("http://localhost:4111/health"),
+      );
+      expect(invalidRes.status).toBe(503);
+      expect(((await invalidRes.json()) as { code: string }).code).toBe("upstream_server_invalid");
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl !== undefined) process.env["ACTION_LEDGER_SERVER_URL"] = prevUrl;
+      else delete process.env["ACTION_LEDGER_SERVER_URL"];
+    }
+  });
+});
