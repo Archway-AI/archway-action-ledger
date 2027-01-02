@@ -1,0 +1,324 @@
+name: Release Container Images
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push built multi-arch images to GHCR (defaults to false for build-only dry runs)"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional strict SemVer tag (e.g. v0.2.2 or v0.2.2-rc.1) published alongside sha-<12hex>"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan release tags and push mode
+    if: ${{ github.repository_owner == 'Archway-AI' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      push: ${{ steps.meta.outputs.push }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      version: ${{ steps.meta.outputs.version }}
+      created: ${{ steps.meta.outputs.created }}
+    steps:
+      - name: Compute immutable image tags and metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          SHORT_SHA="${COMMIT_SHA:0:12}"
+          if [[ ! "${SHORT_SHA}" =~ ^[0-9a-f]{12}$ ]]; then
+            echo "::error::Expected 12 lowercase hex characters from commit SHA, got '${SHORT_SHA}'" >&2
+            exit 1
+          fi
+
+          SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+          RELEASE_TAG=""
+          PUSH="false"
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            PUSH="true"
+            RELEASE_TAG="${REF_NAME}"
+            if [[ "${#RELEASE_TAG}" -gt 128 || ! "${RELEASE_TAG}" =~ ${SEMVER_RE} ]]; then
+              echo "::error::Tag '${RELEASE_TAG}' must be strict SemVer with leading v (e.g. v0.2.2 or v0.2.2-rc.1)" >&2
+              exit 1
+            fi
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ "${INPUT_PUSH}" == "true" ]]; then
+              PUSH="true"
+            fi
+            RELEASE_TAG="${INPUT_RELEASE_TAG#"${INPUT_RELEASE_TAG%%[![:space:]]*}"}"
+            RELEASE_TAG="${RELEASE_TAG%"${RELEASE_TAG##*[![:space:]]}"}"
+            if [[ -n "${RELEASE_TAG}" ]]; then
+              if [[ "${#RELEASE_TAG}" -gt 128 || "${RELEASE_TAG}" == *$'\n'* || "${RELEASE_TAG}" == *$'\r'* || ! "${RELEASE_TAG}" =~ ${SEMVER_RE} ]]; then
+                echo "::error::Input release_tag '${RELEASE_TAG}' must be strict SemVer with leading v (e.g. v0.2.2 or v0.2.2-rc.1)" >&2
+                exit 1
+              fi
+            fi
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'" >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          CREATED="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          VERSION="${RELEASE_TAG:-sha-${SHORT_SHA}}"
+
+          {
+            echo "push=${PUSH}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "version=${VERSION}"
+            echo "created=${CREATED}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.name }} (${{ matrix.arch }})
+    needs: plan
+    if: ${{ github.repository_owner == 'Archway-AI' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            image: ghcr.io/archway-ai/archway-action-ledger
+            dockerfile: packages/server/Dockerfile
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - name: server
+            image: ghcr.io/archway-ai/archway-action-ledger
+            dockerfile: packages/server/Dockerfile
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - name: cockpit
+            image: ghcr.io/archway-ai/archway-action-ledger-cockpit
+            dockerfile: apps/cockpit/Dockerfile
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - name: cockpit
+            image: ghcr.io/archway-ai/archway-action-ledger-cockpit
+            dockerfile: apps/cockpit/Dockerfile
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      - name: Log in to GHCR
+        if: ${{ needs.plan.outputs.push == 'true' }}
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build container image (dry-run, no push)
+        if: ${{ needs.plan.outputs.push != 'true' }}
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.created }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.vendor=Archway AI
+          cache-from: type=gha,scope=action-ledger-${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=action-ledger-${{ matrix.name }}-${{ matrix.arch }}
+
+      - name: Build and push digest to GHCR
+        id: build_push
+        if: ${{ needs.plan.outputs.push == 'true' }}
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          sbom: true
+          provenance: mode=max
+          outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.created }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.vendor=Archway AI
+          cache-from: type=gha,scope=action-ledger-${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=action-ledger-${{ matrix.name }}-${{ matrix.arch }}
+
+      - name: Export image digest
+        if: ${{ needs.plan.outputs.push == 'true' }}
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build_push.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected image digest: '${DIGEST}'" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          printf '%s\n' "${DIGEST}" > "/tmp/digests/${ARCH}"
+
+      - name: Upload digest artifact
+        if: ${{ needs.plan.outputs.push == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: digest-${{ matrix.name }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish multi-arch manifest for ${{ matrix.name }}
+    needs: [plan, build]
+    if: ${{ github.repository_owner == 'Archway-AI' && needs.plan.outputs.push == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            image: ghcr.io/archway-ai/archway-action-ledger
+          - name: cockpit
+            image: ghcr.io/archway-ai/archway-action-ledger-cockpit
+    steps:
+      - name: Download per-arch digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: /tmp/digests
+          pattern: digest-${{ matrix.name }}-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and verify multi-arch manifest list
+        shell: bash
+        env:
+          TARGET_NAME: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
+          SHORT_SHA: ${{ needs.plan.outputs.short_sha }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CREATED: ${{ needs.plan.outputs.created }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          amd64_digest="$(tr -d '[:space:]' < /tmp/digests/amd64)"
+          arm64_digest="$(tr -d '[:space:]' < /tmp/digests/arm64)"
+          for digest in "${amd64_digest}" "${arm64_digest}"; do
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid per-arch digest '${digest}'" >&2
+              exit 1
+            fi
+          done
+
+          tag_list=("${IMAGE}:sha-${SHORT_SHA}")
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            tag_list+=("${IMAGE}:${RELEASE_TAG}")
+            if [[ "${IS_PRERELEASE}" == "false" ]]; then
+              tag_list+=("${IMAGE}:latest")
+            fi
+          fi
+
+          tag_args=()
+          for tag in "${tag_list[@]}"; do
+            tag_args+=(-t "${tag}")
+          done
+
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.revision=${COMMIT_SHA}" \
+            --annotation "index:org.opencontainers.image.created=${CREATED}" \
+            --annotation "index:org.opencontainers.image.version=${VERSION}" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            --annotation "index:org.opencontainers.image.vendor=Archway AI" \
+            "${tag_args[@]}" \
+            "${IMAGE}@${amd64_digest}" \
+            "${IMAGE}@${arm64_digest}"
+
+          index_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${tag_list[0]}" | tr -d '[:space:]')"
+          raw_manifest="$(docker buildx imagetools inspect --raw "${tag_list[0]}")"
+          printf '%s' "${raw_manifest}" | jq -e '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64" and (.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")] | length == 1' > /dev/null
+          printf '%s' "${raw_manifest}" | jq -e '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64" and (.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")] | length == 1' > /dev/null
+
+          {
+            echo "### Archway Action Ledger Image: \`${TARGET_NAME}\`"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Multi-arch OCI index | \`${index_digest}\` |"
+            echo "| linux/amd64 candidate | \`${amd64_digest}\` |"
+            echo "| linux/arm64 candidate | \`${arm64_digest}\` |"
+            echo "| Revision | \`${COMMIT_SHA}\` |"
+            echo ""
+            echo "**Tags:**"
+            for tag in "${tag_list[@]}"; do
+              echo "- \`${tag}\`"
+            done
+            echo ""
+          } >> "${GITHUB_STEP_SUMMARY}"

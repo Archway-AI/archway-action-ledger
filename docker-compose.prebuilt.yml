@@ -1,0 +1,193 @@
+# Prebuilt GHCR Docker Compose stack for Archway Action Ledger (Postgres 18 + Server + Cockpit).
+#
+# Pulls multi-arch images published by .github/workflows/release-images.yml with zero local builds
+# and zero host bind-mounts. Requires public or authenticated GHCR image access for the tagged
+# version (defaults to ACTION_LEDGER_IMAGE_TAG=v0.2.2).
+#
+# Usage:
+#   docker compose -f docker-compose.prebuilt.yml pull
+#   docker compose -f docker-compose.prebuilt.yml up -d --wait
+#
+# Override the tag with ACTION_LEDGER_IMAGE_TAG, and replace all default local dev passwords and
+# secrets via .env before exposing outside 127.0.0.1.
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-archway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-archway_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-archway_action_ledger}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-54329}:5432"
+    volumes:
+      - action_ledger_pgdata:/var/lib/postgresql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -p 5432 -U ${POSTGRES_USER:-archway} -d ${POSTGRES_DB:-archway_action_ledger}",
+        ]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  db-init:
+    image: ghcr.io/archway-ai/archway-action-ledger:${ACTION_LEDGER_IMAGE_TAG:-v0.2.2}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["node", "packages/server/dist/bin.mjs", "--migrate-only"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-archway}:${POSTGRES_PASSWORD:-archway_dev_password}@postgres:5432/${POSTGRES_DB:-archway_action_ledger}
+    healthcheck:
+      disable: true
+
+  db-roles:
+    image: postgres:18-alpine
+    restart: "no"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-archway}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-archway_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-archway_action_ledger}
+      APP_DB_ROLE: ${ACTION_LEDGER_APP_DB_ROLE:-al_app}
+      APP_DB_PASSWORD: ${ACTION_LEDGER_APP_DB_PASSWORD:-archway_app_dev_password}
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 -v app_role="$$APP_DB_ROLE" <<'SQL'
+        \getenv app_password APP_DB_PASSWORD
+        SELECT format(
+          'DO %L;',
+          format(
+            'DECLARE
+               r RECORD;
+               v_role TEXT := %L;
+               v_pass TEXT := %L;
+             BEGIN
+               IF v_role IS NULL OR length(trim(v_role)) = 0 THEN
+                 RAISE EXCEPTION ''app_role must be non-empty'';
+               END IF;
+               IF v_pass IS NULL OR length(trim(v_pass)) < 16 OR v_pass = ''REPLACE_WITH_STRONG_PASSWORD'' THEN
+                 RAISE EXCEPTION ''app_password must be a strong non-placeholder password (>= 16 chars)'';
+               END IF;
+               SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole
+                 INTO r
+                 FROM pg_roles
+                WHERE rolname = v_role;
+               IF NOT FOUND THEN
+                 EXECUTE format(''CREATE ROLE %%I LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD %%L'', v_role, v_pass);
+               ELSE
+                 IF r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole THEN
+                   RAISE EXCEPTION ''Existing role %% has forbidden elevated privileges (super=%%, bypassrls=%%, createdb=%%, createrole=%%); strip or drop it manually first'',
+                     v_role, r.rolsuper, r.rolbypassrls, r.rolcreatedb, r.rolcreaterole;
+                 END IF;
+                 EXECUTE format(''ALTER ROLE %%I WITH LOGIN PASSWORD %%L'', v_role, v_pass);
+               END IF;
+             END;',
+            :'app_role',
+            :'app_password'
+          )
+        ) \gexec
+        SELECT format('GRANT CONNECT ON DATABASE %I TO %I;', current_database(), :'app_role') \gexec
+        GRANT USAGE ON SCHEMA public TO :"app_role";
+        REVOKE ALL ON TABLE
+          "user", "session", "account", "verification",
+          al_orgs, al_members, al_api_keys, al_policies, al_kill_switches,
+          al_actions, al_decisions, al_feedback, al_warrants, al_receipts
+        FROM PUBLIC;
+        REVOKE ALL ON TABLE
+          "user", "session", "account", "verification",
+          al_orgs, al_members, al_api_keys, al_policies, al_kill_switches,
+          al_actions, al_decisions, al_feedback, al_warrants, al_receipts
+        FROM :"app_role";
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "user", "session", "account", "verification" TO :"app_role";
+        GRANT SELECT, INSERT ON TABLE al_orgs, al_members, al_decisions, al_feedback, al_receipts TO :"app_role";
+        GRANT SELECT, INSERT, UPDATE ON TABLE al_api_keys, al_policies, al_kill_switches, al_actions, al_warrants TO :"app_role";
+        REVOKE ALL ON FUNCTION al_lookup_api_key(TEXT) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION al_list_user_orgs(TEXT) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION al_lookup_member_role(TEXT, TEXT) FROM PUBLIC;
+        REVOKE ALL ON FUNCTION al_lookup_slack_approver(TEXT, TEXT) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION al_lookup_api_key(TEXT) TO :"app_role";
+        GRANT EXECUTE ON FUNCTION al_list_user_orgs(TEXT) TO :"app_role";
+        GRANT EXECUTE ON FUNCTION al_lookup_member_role(TEXT, TEXT) TO :"app_role";
+        GRANT EXECUTE ON FUNCTION al_lookup_slack_approver(TEXT, TEXT) TO :"app_role";
+        SQL
+
+  server:
+    image: ghcr.io/archway-ai/archway-action-ledger:${ACTION_LEDGER_IMAGE_TAG:-v0.2.2}
+    restart: unless-stopped
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://${ACTION_LEDGER_APP_DB_ROLE:-al_app}:${ACTION_LEDGER_APP_DB_PASSWORD:-archway_app_dev_password}@postgres:5432/${POSTGRES_DB:-archway_action_ledger}
+      ACTION_LEDGER_AUTH_SECRET: ${ACTION_LEDGER_AUTH_SECRET:-dev-only-change-me-at-least-32-chars-secret}
+      ACTION_LEDGER_WARRANT_SECRET: ${ACTION_LEDGER_WARRANT_SECRET:-dev-only-change-me-at-least-32-chars-warrant}
+      ACTION_LEDGER_SUBJECT_PEPPER: ${ACTION_LEDGER_SUBJECT_PEPPER:-}
+      ACTION_LEDGER_SKIP_MIGRATIONS: ${ACTION_LEDGER_SKIP_MIGRATIONS:-1}
+      ACTION_LEDGER_ORIGIN: ${ACTION_LEDGER_ORIGIN:-http://localhost:4100}
+      COCKPIT_ORIGIN: ${COCKPIT_ORIGIN:-http://localhost:4111}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ACTION_LEDGER_BOOTSTRAP_ORG: ${ACTION_LEDGER_BOOTSTRAP_ORG:-}
+      ACTION_LEDGER_BOOTSTRAP_ORG_NAME: ${ACTION_LEDGER_BOOTSTRAP_ORG_NAME:-}
+      ACTION_LEDGER_BOOTSTRAP_EMAIL: ${ACTION_LEDGER_BOOTSTRAP_EMAIL:-}
+      ACTION_LEDGER_BOOTSTRAP_PASSWORD: ${ACTION_LEDGER_BOOTSTRAP_PASSWORD:-}
+      ACTION_LEDGER_BOOTSTRAP_NAME: ${ACTION_LEDGER_BOOTSTRAP_NAME:-}
+      ACTION_LEDGER_BOOTSTRAP_PRINT_KEY: ${ACTION_LEDGER_BOOTSTRAP_PRINT_KEY:-}
+      PORT: "4100"
+    ports:
+      - "127.0.0.1:${ACTION_LEDGER_PORT:-4100}:4100"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4100/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 15
+
+  cockpit:
+    image: ghcr.io/archway-ai/archway-action-ledger-cockpit:${ACTION_LEDGER_IMAGE_TAG:-v0.2.2}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      HOSTNAME: "0.0.0.0"
+      PORT: "4111"
+      ACTION_LEDGER_SERVER_URL: "http://server:4100"
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ports:
+      - "127.0.0.1:${COCKPIT_PORT:-4111}:4111"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4111/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 15
+
+volumes:
+  action_ledger_pgdata:
