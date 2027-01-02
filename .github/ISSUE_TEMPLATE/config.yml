@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Archway-AI/archway-action-ledger/security/advisories/new
+    about: Report security issues privately through GitHub Private Vulnerability Reporting or security@archwayai.com. Do not open a public issue.
+  - name: Questions and community discussions
+    url: https://github.com/Archway-AI/archway-commerce/discussions
+    about: Ask setup questions, share integrations, or discuss ideas in GitHub Discussions before opening an issue.

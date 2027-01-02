@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a new capability, API improvement, or integration.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and use case
+      description: Describe the workflow, limitation, or integration gap you hit today.
+      placeholder: What are you trying to build or automate, and what blocks you?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the API, CLI, schema, or behavior you want, including compatibility constraints.
+      placeholder: How should this work from a caller or operator perspective?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: List any workarounds, existing packages, or trade-offs you evaluated.
+      placeholder: What have you tried or considered instead?
+    validations:
+      required: false

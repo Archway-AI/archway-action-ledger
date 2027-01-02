@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a reproducible bug in archway-action-ledger.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not open a public issue for security vulnerabilities. Report them privately through the repository's **Security** tab (**Advisories**, then **Report a vulnerability**) or email `security@archwayai.com`. See [SECURITY.md](https://github.com/Archway-AI/archway-action-ledger/blob/main/SECURITY.md) for disclosure timelines.
+
+        Remove credentials, tokens, secrets, and customer data before submitting.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe what broke and name the affected package, crate, CLI, or app.
+      placeholder: Concise summary of the failure.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest command sequence, API call, or config that reproduces the bug.
+      placeholder: |
+        1. Install or start ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: State what should happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: State what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include relevant runtime and package versions.
+      placeholder: |
+        - Package or commit: @archwayai/action-ledger@0.2.2 or main@abc1234
+        - OS: macOS 15.3 or Ubuntu 24.04
+        - Node.js and pnpm: Node 24.x, pnpm 10.x
+        - PostgreSQL: PostgreSQL 18.x (or N/A)
+        - Docker: Docker 27.x (or N/A)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or stack traces
+      description: Paste terminal output, error messages, or stack traces. Remove secrets and personal data first.
+      render: text
+    validations:
+      required: false
